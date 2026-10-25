@@ -4,6 +4,8 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
 import '../providers/screen_time_provider.dart';
 import '../providers/settings_provider.dart';
+import '../services/database_service.dart';
+import '../models/app_usage.dart';
 
 class StatisticsScreen extends StatefulWidget {
   const StatisticsScreen({super.key});
@@ -14,6 +16,80 @@ class StatisticsScreen extends StatefulWidget {
 
 class _StatisticsScreenState extends State<StatisticsScreen> {
   int _selectedTimeRange = 7; // 7 days default
+  String? _selectedChartDate;
+  List<AggregatedAppUsage> _selectedDateApps = [];
+  int _selectedDateTotalSeconds = 0;
+  bool _isLoadingSelectedDateApps = false;
+  final ScrollController _chartScrollController = ScrollController();
+
+  void _scrollToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_chartScrollController.hasClients) {
+        _chartScrollController.animateTo(
+          _chartScrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  String _formatSeconds(int totalSeconds) {
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    if (hours > 0) {
+      return '${hours}h ${minutes}m';
+    } else if (minutes > 0) {
+      return '${minutes}m';
+    } else {
+      return '${totalSeconds}s';
+    }
+  }
+
+  Future<void> _loadSelectedDayApps(String dateStr) async {
+    setState(() => _isLoadingSelectedDateApps = true);
+    try {
+      final date = DateTime.parse(dateStr);
+      final usages = await DatabaseService.instance.getUsageForDate(date);
+
+      int totalSeconds = 0;
+      for (final u in usages) {
+        totalSeconds += u.usageSeconds;
+      }
+
+      final Map<String, int> processUsage = {};
+      for (final u in usages) {
+        final norm = u.processName.toLowerCase().replaceAll('.exe', '').trim();
+        if (norm.isNotEmpty) {
+          processUsage[norm] = (processUsage[norm] ?? 0) + u.usageSeconds;
+        }
+      }
+
+      final provider = context.read<ScreenTimeProvider>();
+      final list = processUsage.entries.map((e) {
+        final pct = totalSeconds > 0 ? (e.value / totalSeconds) * 100 : 0.0;
+        return AggregatedAppUsage(
+          processName: e.key,
+          displayName: provider.formatProcessName(e.key),
+          totalSeconds: e.value,
+          percentage: pct,
+        );
+      }).toList();
+
+      list.sort((a, b) => b.totalSeconds.compareTo(a.totalSeconds));
+      if (mounted) {
+        setState(() {
+          _selectedDateApps = list;
+          _selectedDateTotalSeconds = totalSeconds;
+          _isLoadingSelectedDateApps = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoadingSelectedDateApps = false);
+      }
+    }
+  }
 
   static const List<int> _supportedRanges = <int>[7, 14, 30];
 
@@ -61,11 +137,21 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     }
 
     if (_selectedTimeRange != normalizedDays) {
-      setState(() => _selectedTimeRange = normalizedDays);
+      setState(() {
+        _selectedTimeRange = normalizedDays;
+        _selectedChartDate = null;
+      });
     }
 
     await provider.loadDataForDays(normalizedDays);
     await provider.loadDailyUsage(normalizedDays);
+    _scrollToEnd();
+  }
+
+  @override
+  void dispose() {
+    _chartScrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -115,13 +201,13 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                       // Daily Usage Chart
                       Expanded(
                         flex: 3,
-                        child: _buildDailyChart(theme, isLight),
+                        child: _buildDailyChart(theme, isLight, height: 360),
                       ),
                       const SizedBox(width: 16),
                       // Top Apps this week
                       Expanded(
                         flex: 2,
-                        child: _buildTopAppsCard(theme, isLight),
+                        child: _buildTopAppsCard(theme, isLight, height: 360),
                       ),
                     ],
                   );
@@ -150,12 +236,12 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                     children: [
                       // Usage Insights
                       Expanded(
-                        child: _buildUsagePatternCard(theme, isLight),
+                        child: _buildUsagePatternCard(theme, isLight, height: 230),
                       ),
                       const SizedBox(width: 16),
                       // Weekly Comparison
                       Expanded(
-                        child: _buildTrendsCard(theme, isLight),
+                        child: _buildTrendsCard(theme, isLight, height: 230),
                       ),
                     ],
                   );
@@ -401,32 +487,34 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     );
   }
 
-  Widget _buildDailyChart(FluentThemeData theme, bool isLight) {
+  Widget _buildDailyChart(FluentThemeData theme, bool isLight, {double? height}) {
     return Consumer<ScreenTimeProvider>(
       builder: (context, provider, child) {
         final dailyData = provider.dailyUsage;
 
         return LayoutBuilder(
           builder: (context, constraints) {
-            final isCompact = constraints.maxWidth < 700;
+            final availableWidth = constraints.maxWidth - 40;
+            final isCompact = availableWidth < 650;
             final safeCount = dailyData.isEmpty ? 1 : dailyData.length;
-            final minSlotWidth = isCompact ? 26.0 : 32.0;
-            final targetChartWidth = (safeCount * minSlotWidth) + 72;
-            final chartWidth = targetChartWidth > constraints.maxWidth
-                ? targetChartWidth
-                : constraints.maxWidth;
+            final minSlotWidth = isCompact ? 22.0 : 28.0;
+            final neededWidth = (safeCount * minSlotWidth) + 50;
+            final chartWidth = neededWidth > availableWidth
+                ? neededWidth
+                : availableWidth;
             final barWidth =
-                ((chartWidth - 72) / (safeCount * 1.8)).clamp(8.0, 32.0).toDouble();
+                ((chartWidth - 50) / (safeCount * 1.6)).clamp(6.0, 28.0).toDouble();
 
             int xAxisLabelStep = 1;
-            if (dailyData.length > 1) {
+            if (dailyData.length > 7) {
               final maxLabels =
-                  ((constraints.maxWidth - 56) / 42).floor().clamp(2, dailyData.length).toInt();
+                  ((chartWidth - 50) / 45).floor().clamp(2, dailyData.length).toInt();
               xAxisLabelStep = (dailyData.length / maxLabels).ceil();
             }
 
             return Container(
-              padding: const EdgeInsets.all(24),
+              height: height ?? 360,
+              padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 color: isLight
                     ? const Color(0xFFF9F9F9)
@@ -517,22 +605,48 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                         ),
                       ],
                     ),
-                  const SizedBox(height: 24),
-                  SizedBox(
-                    height: isCompact ? 200 : 220,
+                  const SizedBox(height: 16),
+                  Expanded(
                     child: dailyData.isEmpty
                         ? _buildEmptyState(theme, isLight, FluentIcons.bar_chart4, 'No usage data available')
                         : SingleChildScrollView(
+                            controller: _chartScrollController,
                             scrollDirection: Axis.horizontal,
+                            clipBehavior: Clip.hardEdge,
                             child: SizedBox(
                               width: chartWidth,
-                              child: BarChart(
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 14),
+                                child: BarChart(
                                 BarChartData(
                                   alignment: BarChartAlignment.spaceAround,
                                   maxY: _getMaxY(dailyData),
                                   barTouchData: BarTouchData(
                                     enabled: true,
+                                    touchCallback: (FlTouchEvent event, barTouchResponse) {
+                                      if (event is FlTapUpEvent &&
+                                          barTouchResponse != null &&
+                                          barTouchResponse.spot != null) {
+                                        final groupIndex = barTouchResponse.spot!.touchedBarGroupIndex;
+                                        if (groupIndex >= 0 && groupIndex < dailyData.length) {
+                                          final dateStr = dailyData[groupIndex]['date'] as String;
+                                          setState(() {
+                                            if (_selectedChartDate == dateStr) {
+                                              _selectedChartDate = null;
+                                            } else {
+                                              _selectedChartDate = dateStr;
+                                            }
+                                          });
+                                          if (_selectedChartDate != null) {
+                                            _loadSelectedDayApps(_selectedChartDate!);
+                                          }
+                                        }
+                                      }
+                                    },
                                     touchTooltipData: BarTouchTooltipData(
+                                      fitInsideHorizontally: true,
+                                      fitInsideVertically: true,
+                                      tooltipMargin: 8,
                                       getTooltipColor: (group) => isLight
                                           ? Colors.white
                                           : const Color(0xFF3D3D3D),
@@ -609,7 +723,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                                           );
                                         },
                                         reservedSize: 35,
-                                        interval: 3600,
+                                        interval: _getYInterval(dailyData),
                                       ),
                                     ),
                                     topTitles: const AxisTitles(
@@ -623,7 +737,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                                   gridData: FlGridData(
                                     show: true,
                                     drawVerticalLine: false,
-                                    horizontalInterval: 3600,
+                                    horizontalInterval: _getYInterval(dailyData),
                                     getDrawingHorizontalLine: (value) {
                                       return FlLine(
                                         color: isLight
@@ -638,22 +752,25 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                                     final data = entry.value;
                                     final isToday =
                                         DateFormat('yyyy-MM-dd').format(DateTime.now()) == data['date'];
+                                    final isSelected = _selectedChartDate == data['date'];
                                     return BarChartGroupData(
                                       x: index,
                                       barRods: [
                                         BarChartRodData(
                                           toY: (data['total_seconds'] as int).toDouble(),
                                           gradient: LinearGradient(
-                                            colors: isToday
-                                                ? [theme.accentColor.lighter, theme.accentColor]
-                                                : [
-                                                    theme.accentColor.withValues(alpha: 0.7),
-                                                    theme.accentColor.withValues(alpha: 0.9),
-                                                  ],
+                                            colors: isSelected
+                                                ? [Colors.orange, Colors.yellow]
+                                                : (isToday
+                                                    ? [theme.accentColor.lighter, theme.accentColor]
+                                                    : [
+                                                        theme.accentColor.withValues(alpha: 0.7),
+                                                        theme.accentColor.withValues(alpha: 0.9),
+                                                      ]),
                                             begin: Alignment.topCenter,
                                             end: Alignment.bottomCenter,
                                           ),
-                                          width: barWidth,
+                                          width: isSelected ? (barWidth + 4).clamp(10.0, 36.0) : barWidth,
                                           borderRadius: const BorderRadius.only(
                                             topLeft: Radius.circular(4),
                                             topRight: Radius.circular(4),
@@ -664,6 +781,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                                   }).toList(),
                                 ),
                               ),
+                            ),
                             ),
                           ),
                   ),
@@ -676,12 +794,16 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     );
   }
 
-  Widget _buildTopAppsCard(FluentThemeData theme, bool isLight) {
+  Widget _buildTopAppsCard(FluentThemeData theme, bool isLight, {double? height}) {
     return Consumer<ScreenTimeProvider>(
       builder: (context, provider, child) {
-        final apps = provider.aggregatedUsage.take(5).toList();
+        final isDayBreakdown = _selectedChartDate != null;
+        final apps = isDayBreakdown
+            ? _selectedDateApps.take(5).toList()
+            : provider.aggregatedUsage.take(5).toList();
 
         return Container(
+          height: height ?? 360,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: isLight
@@ -689,44 +811,145 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 : const Color(0xFF2D2D2D),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
-              color: isLight
-                  ? const Color(0xFFE5E5E5)
-                  : const Color(0xFF3D3D3D),
+              color: isDayBreakdown
+                  ? theme.accentColor
+                  : (isLight ? const Color(0xFFE5E5E5) : const Color(0xFF3D3D3D)),
+              width: isDayBreakdown ? 1.5 : 1.0,
             ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
+              if (isDayBreakdown) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                'Top Apps · ' + DateFormat('MMM d').format(DateTime.parse(_selectedChartDate!)),
+                                style: theme.typography.bodyStrong,
+                              ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: theme.accentColor.withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  'Day Breakdown',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: theme.accentColor,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Total Screen Time: ' + _formatSeconds(_selectedDateTotalSeconds),
+                            style: theme.typography.caption?.copyWith(
+                              color: isLight ? Colors.grey[130] : Colors.grey[100],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    HyperlinkButton(
+                      child: const Text('Show Full Period', style: TextStyle(fontSize: 11)),
+                      onPressed: () => setState(() => _selectedChartDate = null),
+                    ),
+                  ],
+                ),
+              ] else ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Top Applications',
+                      style: theme.typography.bodyStrong,
+                    ),
+                    Icon(
+                      FluentIcons.app_icon_default,
+                      size: 16,
+                      color: isLight ? Colors.grey[130] : Colors.grey[100],
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (_isLoadingSelectedDateApps)
+                height != null
+                    ? const Expanded(child: Center(child: ProgressRing()))
+                    : const Center(child: Padding(padding: EdgeInsets.symmetric(vertical: 20), child: ProgressRing()))
+              else if (apps.isEmpty)
+                height != null
+                    ? Expanded(
+                        child: Center(
+                          child: _buildEmptyState(
+                            theme,
+                            isLight,
+                            FluentIcons.app_icon_default,
+                            isDayBreakdown ? 'No apps tracked on this day' : 'No apps tracked yet',
+                          ),
+                        ),
+                      )
+                    : _buildEmptyState(
+                        theme,
+                        isLight,
+                        FluentIcons.app_icon_default,
+                        isDayBreakdown ? 'No apps tracked on this day' : 'No apps tracked yet',
+                      )
+              else ...[
+                if (height != null)
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: apps.asMap().entries.map((entry) {
+                        final index = entry.key;
+                        final app = entry.value;
+                        return _AppListItem(
+                          rank: index + 1,
+                          name: app.displayName,
+                          time: app.formattedTime,
+                          percentage: app.percentage,
+                          theme: theme,
+                          isLight: isLight,
+                        );
+                      }).toList(),
+                    ),
+                  )
+                else
+                  ...apps.asMap().entries.map((entry) {
+                    final index = entry.key;
+                    final app = entry.value;
+                    return _AppListItem(
+                      rank: index + 1,
+                      name: app.displayName,
+                      time: app.formattedTime,
+                      percentage: app.percentage,
+                      theme: theme,
+                      isLight: isLight,
+                    );
+                  }),
+                if (!isDayBreakdown) ...[
+                  const SizedBox(height: 8),
                   Text(
-                    'Top Applications',
-                    style: theme.typography.bodyStrong,
-                  ),
-                  Icon(
-                    FluentIcons.app_icon_default,
-                    size: 16,
-                    color: isLight ? Colors.grey[130] : Colors.grey[100],
+                    '💡 Tap any bar on the chart to inspect that day',
+                    style: theme.typography.caption?.copyWith(
+                      color: isLight ? Colors.grey[120] : Colors.grey[100],
+                      fontStyle: FontStyle.italic,
+                    ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 16),
-              if (apps.isEmpty)
-                _buildEmptyState(theme, isLight, FluentIcons.app_icon_default, 'No apps tracked yet')
-              else
-                ...apps.asMap().entries.map((entry) {
-                  final index = entry.key;
-                  final app = entry.value;
-                  return _AppListItem(
-                    rank: index + 1,
-                    name: app.displayName,
-                    time: app.formattedTime,
-                    percentage: app.percentage,
-                    theme: theme,
-                    isLight: isLight,
-                  );
-                }),
+              ],
             ],
           ),
         );
@@ -734,7 +957,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     );
   }
 
-  Widget _buildUsagePatternCard(FluentThemeData theme, bool isLight) {
+      Widget _buildUsagePatternCard(FluentThemeData theme, bool isLight, {double? height}) {
     return Consumer2<ScreenTimeProvider, SettingsProvider>(
       builder: (context, provider, settings, child) {
         // Calculate Insights dynamically
@@ -785,6 +1008,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         }
 
         return Container(
+          height: height,
           padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         color: isLight
@@ -850,7 +1074,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     });
   }
 
-  Widget _buildTrendsCard(FluentThemeData theme, bool isLight) {
+  Widget _buildTrendsCard(FluentThemeData theme, bool isLight, {double? height}) {
     return Consumer<ScreenTimeProvider>(
       builder: (context, provider, child) {
         final currentPeriod = provider.currentPeriodTotalSeconds;
@@ -872,6 +1096,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
         }
 
         return Container(
+          height: height,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: isLight
@@ -953,10 +1178,24 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       final seconds = d['total_seconds'] as int? ?? 0;
       if (seconds > maxSeconds) maxSeconds = seconds;
     }
-    return ((maxSeconds / 3600).ceil() * 3600).toDouble().clamp(3600, double.infinity);
+    // Add generous headroom so the highest bar never touches the top of the chart
+    // and tooltips always have ample clearance without clipping.
+    final ceilingHours = (maxSeconds / 3600).ceil();
+    final paddedHours = ceilingHours <= 2
+        ? ceilingHours + 1
+        : (ceilingHours * 1.3).ceil();
+    return (paddedHours * 3600).toDouble().clamp(3600, double.infinity);
   }
 
-  String _formatTime(int seconds) {
+  double _getYInterval(List<Map<String, dynamic>> data) {
+    final maxY = _getMaxY(data);
+    final hours = maxY / 3600;
+    if (hours > 12) return 14400; // every 4h
+    if (hours > 6) return 7200;   // every 2h
+    return 3600;                  // every 1h
+  }
+
+    String _formatTime(int seconds) {
     final hours = seconds ~/ 3600;
     final minutes = (seconds % 3600) ~/ 60;
     if (hours > 0) {

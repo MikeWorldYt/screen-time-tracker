@@ -1,4 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/foundation.dart';
+import '../models/app_usage.dart';
 import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
@@ -33,7 +35,10 @@ class HomeScreen extends StatelessWidget {
           children: [
             // Page Header with greeting
             _buildHeader(context, theme, isLight),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
+
+            // Day Navigator when viewing a single day
+            _buildDayNavigator(context, theme, isLight),
 
             // Hero Stats Card
             _buildHeroCard(context, theme, isLight),
@@ -64,12 +69,12 @@ class HomeScreen extends StatelessWidget {
                   children: [
                     Expanded(
                       flex: 3,
-                      child: _buildUsageChart(context, theme, isLight),
+                      child: _buildUsageChart(context, theme, isLight, height: 360),
                     ),
                     const SizedBox(width: 16),
                     Expanded(
                       flex: 2,
-                      child: _buildTopAppsCard(context, theme, isLight),
+                      child: _buildTopAppsCard(context, theme, isLight, height: 360),
                     ),
                   ],
                 );
@@ -97,11 +102,11 @@ class HomeScreen extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
-                      child: _buildRecentActivityCard(context, theme, isLight),
+                      child: _buildRecentActivityCard(context, theme, isLight, height: 220),
                     ),
                     const SizedBox(width: 16),
                     Expanded(
-                      child: _buildQuickActionsCard(context, theme, isLight),
+                      child: _buildQuickActionsCard(context, theme, isLight, height: 220),
                     ),
                   ],
                 );
@@ -213,9 +218,130 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
+  Future<void> _pickDate(BuildContext context, ScreenTimeProvider provider) async {
+    final now = DateTime.now();
+    DateTime tempDate = provider.selectedDate.isAfter(now) ? now : provider.selectedDate;
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return ContentDialog(
+          title: const Text('Select a Date'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Choose a specific day to view its detailed screen time breakdown:'),
+              const SizedBox(height: 16),
+              Center(
+                child: DatePicker(
+                  selected: tempDate,
+                  endDate: now,
+                  startDate: now.subtract(const Duration(days: 365)),
+                  onChanged: (newDate) {
+                    tempDate = newDate;
+                  },
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            Button(
+              child: const Text('Cancel'),
+              onPressed: () => Navigator.pop(dialogContext),
+            ),
+            FilledButton(
+              child: const Text('View Breakdown'),
+              onPressed: () {
+                Navigator.pop(dialogContext);
+                provider.loadDataForDate(tempDate);
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildDayNavigator(BuildContext context, FluentThemeData theme, bool isLight) {
+    return Consumer<ScreenTimeProvider>(
+      builder: (context, provider, child) {
+        if (!provider.isViewingSingleDay) return const SizedBox.shrink();
+
+        String label;
+        if (provider.isViewingToday) {
+          label = 'Today · ${DateFormat('EEEE, MMMM d').format(provider.selectedDate)}';
+        } else if (provider.isViewingYesterday) {
+          label = 'Yesterday · ${DateFormat('EEEE, MMMM d').format(provider.selectedDate)}';
+        } else {
+          label = DateFormat('EEEE, MMMM d, yyyy').format(provider.selectedDate);
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: isLight ? const Color(0xFFF9F9F9) : const Color(0xFF2D2D2D),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: isLight ? const Color(0xFFE5E5E5) : const Color(0xFF3D3D3D),
+              ),
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  icon: const Icon(FluentIcons.chevron_left, size: 12),
+                  onPressed: () => provider.selectPreviousDay(),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        FluentIcons.calendar,
+                        size: 14,
+                        color: theme.accentColor,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        label,
+                        style: theme.typography.bodyStrong?.copyWith(
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: Icon(
+                    FluentIcons.chevron_right,
+                    size: 12,
+                    color: provider.canSelectNextDay
+                        ? null
+                        : (isLight ? Colors.grey[80] : Colors.grey[120]),
+                  ),
+                  onPressed: provider.canSelectNextDay
+                      ? () => provider.selectNextDay()
+                      : null,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildTimePeriodSelector(BuildContext context, FluentThemeData theme, bool isLight) {
     return Consumer<ScreenTimeProvider>(
       builder: (context, provider, child) {
+        final isCustomDate = provider.isViewingSingleDay &&
+            !provider.isViewingToday &&
+            !provider.isViewingYesterday;
+
         return Container(
           decoration: BoxDecoration(
             color: isLight
@@ -233,29 +359,45 @@ class HomeScreen extends StatelessWidget {
             children: [
               _SegmentButton(
                 label: 'Today',
-                isSelected: provider.selectedDays == 1,
-                onPressed: () => provider.loadDataForDays(1),
+                isSelected: provider.isViewingToday,
+                onPressed: () => provider.loadDataForDate(DateTime.now()),
                 isFirst: true,
                 isLight: isLight,
               ),
               _SegmentButton(
+                label: 'Yesterday',
+                isSelected: provider.isViewingYesterday,
+                onPressed: () => provider.loadDataForDate(
+                  DateTime.now().subtract(const Duration(days: 1)),
+                ),
+                isLight: isLight,
+              ),
+              _SegmentButton(
                 label: '7 Days',
-                isSelected: provider.selectedDays == 7,
+                isSelected: !provider.isViewingSingleDay && provider.selectedDays == 7,
                 onPressed: () => provider.loadDataForDays(7),
                 isLight: isLight,
               ),
               _SegmentButton(
-                label: '14 Days',
-                isSelected: provider.selectedDays == 14,
-                onPressed: () => provider.loadDataForDays(14),
+                label: '30 Days',
+                isSelected: !provider.isViewingSingleDay && provider.selectedDays == 30,
+                onPressed: () => provider.loadDataForDays(30),
                 isLight: isLight,
               ),
-              _SegmentButton(
-                label: '30 Days',
-                isSelected: provider.selectedDays == 30,
-                onPressed: () => provider.loadDataForDays(30),
+              if (isCustomDate)
+                _SegmentButton(
+                  label: DateFormat('MMM d').format(provider.selectedDate),
+                  isSelected: true,
+                  onPressed: () => _pickDate(context, provider),
+                  isLight: isLight,
+                ),
+              _SegmentIconButton(
+                icon: FluentIcons.calendar,
+                tooltip: 'Pick specific date',
+                isSelected: isCustomDate,
                 isLast: true,
                 isLight: isLight,
+                onPressed: () => _pickDate(context, provider),
               ),
             ],
           ),
@@ -381,8 +523,12 @@ class HomeScreen extends StatelessWidget {
                     const SizedBox(height: 16),
                     Text(
                       provider.selectedDays == 1 
-                          ? 'Today\'s Screen Time' 
-                          : 'Total Screen Time',
+                          ? (provider.isViewingToday
+                              ? 'Today\'s Screen Time'
+                              : (provider.isViewingYesterday
+                                  ? 'Yesterday\'s Screen Time'
+                                  : 'Screen Time for ${DateFormat('MMM d').format(provider.selectedDate)}'))
+                          : 'Total Screen Time (${provider.selectedDays} Days)',
                       style: TextStyle(
                         fontSize: 14,
                         color: Colors.white.withValues(alpha: 0.8),
@@ -433,7 +579,7 @@ class HomeScreen extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (provider.selectedDays == 1) ...[
+                        if (provider.isViewingToday) ...[
                           const SizedBox(width: 8),
                           Text(
                             '$seconds',
@@ -503,52 +649,56 @@ class HomeScreen extends StatelessWidget {
   }
 
   Widget _buildQuickStatsRow(BuildContext context, FluentThemeData theme, bool isLight) {
-    return Consumer2<ScreenTimeProvider, SettingsProvider>(
-      builder: (context, provider, settings, child) {
+    return Selector2<ScreenTimeProvider, SettingsProvider, _QuickStatsData>(
+      selector: (context, provider, settings) {
         final appCount = provider.aggregatedUsage.length;
         final topApp = provider.aggregatedUsage.isNotEmpty 
             ? provider.aggregatedUsage.first 
             : null;
-        
-        // Calculate average daily usage
         final avgMinutes = provider.selectedDays > 0 
             ? (provider.totalSecondsToday / 60 / provider.selectedDays).round()
             : 0;
-
-        // Apply blur to most used app name if setting is enabled
         final topAppName = topApp != null
             ? (settings.blurAppNames 
                 ? _obscureAppName(topApp.displayName, true) 
                 : topApp.displayName)
             : '—';
-
+        return _QuickStatsData(
+          appCount: appCount,
+          topAppName: topAppName,
+          topAppTime: topApp?.formattedTime ?? '—',
+          metricTitle: provider.isViewingSingleDay ? 'Focus Score' : 'Daily Avg',
+          metricValue: provider.isViewingSingleDay ? '${provider.focusScore.round()}%' : '${avgMinutes}m',
+        );
+      },
+      builder: (context, data, child) {
         final cards = <Widget>[
           _QuickStatCard(
             icon: FluentIcons.app_icon_default,
             title: 'Apps Used',
-            value: '$appCount',
+            value: '${data.appCount}',
             color: Colors.teal,
             isLight: isLight,
           ),
           _QuickStatCard(
             icon: FluentIcons.trophy2,
             title: 'Most Used',
-            value: topAppName,
+            value: data.topAppName,
             color: Colors.orange,
             isLight: isLight,
             smallText: true,
           ),
           _QuickStatCard(
-            icon: FluentIcons.calendar,
-            title: 'Daily Avg',
-            value: '${avgMinutes}m',
+            icon: data.metricTitle == 'Focus Score' ? FluentIcons.bullseye : FluentIcons.calendar,
+            title: data.metricTitle,
+            value: data.metricValue,
             color: Colors.purple,
             isLight: isLight,
           ),
           _QuickStatCard(
             icon: FluentIcons.clock,
             title: 'Top App Time',
-            value: topApp?.formattedTime ?? '—',
+            value: data.topAppTime,
             color: Colors.magenta,
             isLight: isLight,
           ),
@@ -559,19 +709,16 @@ class HomeScreen extends StatelessWidget {
             final isCompact = constraints.maxWidth < 980;
 
             if (!isCompact) {
-              return IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(child: cards[0]),
-                    const SizedBox(width: 12),
-                    Expanded(child: cards[1]),
-                    const SizedBox(width: 12),
-                    Expanded(child: cards[2]),
-                    const SizedBox(width: 12),
-                    Expanded(child: cards[3]),
-                  ],
-                ),
+              return Row(
+                children: [
+                  Expanded(child: cards[0]),
+                  const SizedBox(width: 12),
+                  Expanded(child: cards[1]),
+                  const SizedBox(width: 12),
+                  Expanded(child: cards[2]),
+                  const SizedBox(width: 12),
+                  Expanded(child: cards[3]),
+                ],
               );
             }
 
@@ -593,36 +740,30 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildUsageChart(BuildContext context, FluentThemeData theme, bool isLight) {
-    return _UsageChartCard(isLight: isLight);
+  Widget _buildUsageChart(BuildContext context, FluentThemeData theme, bool isLight, {double? height}) {
+    return _UsageChartCard(isLight: isLight, height: height);
   }
 
-  Widget _buildTopAppsCard(BuildContext context, FluentThemeData theme, bool isLight) {
-    return Consumer2<ScreenTimeProvider, SettingsProvider>(
-      builder: (context, provider, settings, child) {
-        // Sync settings with provider post-frame to avoid setState during build
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          provider.setIgnoredApps(settings.ignoredApps);
-          provider.setProductiveApps(settings.productiveApps);
-          provider.setIdleTimeout(settings.idleTimeout);
-          
-          provider.configureNotifications(
-            enableDailyGoal: settings.enableDailyGoal,
-            dailyGoalHours: settings.dailyGoalHours,
-            enableBreakReminders: settings.enableBreakReminders,
-            breakReminderIntervalMinutes: settings.breakReminderInterval,
-          );
-
-          provider.setPauseOnLock(settings.pauseOnLock);
-          provider.setShowNotifications(settings.showNotifications);
-          provider.setDataRetentionDays(settings.dataRetentionDays);
-
-          if (provider.trackingInterval != settings.trackingInterval) {
-            provider.setTrackingInterval(settings.trackingInterval);
-          }
-        });
-        
+  Widget _buildTopAppsCard(BuildContext context, FluentThemeData theme, bool isLight, {double? height}) {
+    return Selector2<ScreenTimeProvider, SettingsProvider, _TopAppsData>(
+      selector: (context, provider, settings) {
+        final title = provider.isViewingToday
+            ? 'Top Applications Today'
+            : (provider.isViewingYesterday
+                ? 'Top Applications Yesterday'
+                : (provider.isViewingSingleDay
+                    ? 'Top Applications (${DateFormat('MMM d').format(provider.selectedDate)})'
+                    : 'Top Applications'));
+        return _TopAppsData(
+          headerTitle: title,
+          isAscending: provider.isAscending,
+          blurAppNames: settings.blurAppNames,
+          apps: provider.aggregatedUsage.take(5).toList(),
+        );
+      },
+      builder: (context, data, child) {
         return Container(
+          height: height ?? 360,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: isLight
@@ -642,45 +783,84 @@ class HomeScreen extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Top Applications',
+                    data.headerTitle,
                     style: theme.typography.bodyStrong,
                   ),
                   IconButton(
                     icon: Icon(
-                      provider.isAscending ? FluentIcons.sort_up : FluentIcons.sort_down,
+                      data.isAscending ? FluentIcons.sort_up : FluentIcons.sort_down,
                       size: 14,
                       color: isLight ? Colors.grey[100] : Colors.grey[120],
                     ),
-                    onPressed: () => provider.toggleSortOrder(),
+                    onPressed: () => context.read<ScreenTimeProvider>().toggleSortOrder(),
                   ),
                 ],
               ),
               const SizedBox(height: 16),
-              if (provider.aggregatedUsage.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 40),
-                  child: Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          FluentIcons.app_icon_default,
-                          size: 32,
-                          color: isLight ? Colors.grey[90] : Colors.grey[100],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'No apps tracked yet',
-                          style: theme.typography.caption?.copyWith(
-                            color: isLight ? Colors.grey[130] : Colors.grey[100],
+              if (data.apps.isEmpty)
+                height != null
+                    ? Expanded(
+                        child: Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                FluentIcons.app_icon_default,
+                                size: 32,
+                                color: isLight ? Colors.grey[90] : Colors.grey[100],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'No apps tracked yet',
+                                style: theme.typography.caption?.copyWith(
+                                  color: isLight ? Colors.grey[130] : Colors.grey[100],
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 40),
+                        child: Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                FluentIcons.app_icon_default,
+                                size: 32,
+                                color: isLight ? Colors.grey[90] : Colors.grey[100],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'No apps tracked yet',
+                                style: theme.typography.caption?.copyWith(
+                                  color: isLight ? Colors.grey[130] : Colors.grey[100],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+              else if (height != null)
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: data.apps.asMap().entries.map((entry) {
+                      final index = entry.key;
+                      final app = entry.value;
+                      return _AppRow(
+                        rank: index + 1,
+                        app: app,
+                        theme: theme,
+                        isLight: isLight,
+                        blurName: data.blurAppNames,
+                      );
+                    }).toList(),
                   ),
                 )
               else
-                ...provider.aggregatedUsage.take(5).toList().asMap().entries.map((entry) {
+                ...data.apps.asMap().entries.map((entry) {
                   final index = entry.key;
                   final app = entry.value;
                   return _AppRow(
@@ -688,7 +868,7 @@ class HomeScreen extends StatelessWidget {
                     app: app,
                     theme: theme,
                     isLight: isLight,
-                    blurName: settings.blurAppNames,
+                    blurName: data.blurAppNames,
                   );
                 }),
             ],
@@ -698,10 +878,11 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildRecentActivityCard(BuildContext context, FluentThemeData theme, bool isLight) {
+  Widget _buildRecentActivityCard(BuildContext context, FluentThemeData theme, bool isLight, {double? height}) {
     return Consumer<ScreenTimeProvider>(
       builder: (context, provider, child) {
         return Container(
+          height: height ?? 360,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: isLight
@@ -765,7 +946,7 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildQuickActionsCard(BuildContext context, FluentThemeData theme, bool isLight) {
+  Widget _buildQuickActionsCard(BuildContext context, FluentThemeData theme, bool isLight, {double? height}) {
     return Consumer<ScreenTimeProvider>(
       builder: (context, provider, child) {
         final now = DateTime.now();
@@ -807,6 +988,7 @@ class HomeScreen extends StatelessWidget {
         final maxSeconds = todaySeconds > yesterdaySeconds ? todaySeconds : yesterdaySeconds;
         
         return Container(
+          height: height ?? 360,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: isLight
@@ -947,6 +1129,55 @@ class _SegmentButton extends StatelessWidget {
             color: isSelected
                 ? Colors.white
                 : (isLight ? Colors.grey[130] : Colors.grey[100]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SegmentIconButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final bool isSelected;
+  final VoidCallback onPressed;
+  final bool isFirst;
+  final bool isLast;
+  final bool isLight;
+
+  const _SegmentIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.isSelected,
+    required this.onPressed,
+    this.isFirst = false,
+    this.isLast = false,
+    required this.isLight,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onTap: onPressed,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: isSelected ? theme.accentColor : Colors.transparent,
+            borderRadius: BorderRadius.horizontal(
+              left: isFirst ? const Radius.circular(7) : Radius.zero,
+              right: isLast ? const Radius.circular(7) : Radius.zero,
+            ),
+          ),
+          child: Icon(
+            icon,
+            size: 14,
+            color: isSelected
+                ? Colors.white
+                : (isLight ? Colors.grey[160] : Colors.grey[40]),
           ),
         ),
       ),
@@ -1209,8 +1440,9 @@ class _CompactTrendRow extends StatelessWidget {
 
 class _UsageChartCard extends StatefulWidget {
   final bool isLight;
+  final double? height;
 
-  const _UsageChartCard({required this.isLight});
+  const _UsageChartCard({required this.isLight, this.height});
 
   @override
   State<_UsageChartCard> createState() => _UsageChartCardState();
@@ -1234,12 +1466,26 @@ class _UsageChartCardState extends State<_UsageChartCard> {
     final theme = FluentTheme.of(context);
     final isLight = widget.isLight;
 
-    return Consumer2<ScreenTimeProvider, SettingsProvider>(
-      builder: (context, provider, settings, child) {
-        final usage = provider.aggregatedUsage;
-        final displayUsage = _getDisplayUsage(usage);
+    return Selector2<ScreenTimeProvider, SettingsProvider, _UsageChartData>(
+      selector: (context, provider, settings) {
+        final title = provider.isViewingToday
+            ? 'Usage Distribution Today'
+            : (provider.isViewingYesterday
+                ? 'Usage Distribution Yesterday'
+                : (provider.isViewingSingleDay
+                    ? 'Usage Distribution (${DateFormat('MMM d').format(provider.selectedDate)})'
+                    : 'Usage Distribution'));
+        return _UsageChartData(
+          usage: provider.aggregatedUsage,
+          headerTitle: title,
+          blurAppNames: settings.blurAppNames,
+        );
+      },
+      builder: (context, data, child) {
+        final displayUsage = _getDisplayUsage(data.usage);
 
         return Container(
+          height: widget.height ?? 360,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: isLight
@@ -1260,7 +1506,7 @@ class _UsageChartCardState extends State<_UsageChartCard> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Usage Distribution',
+                    data.headerTitle,
                     style: theme.typography.bodyStrong,
                   ),
                   Container(
@@ -1319,7 +1565,7 @@ class _UsageChartCardState extends State<_UsageChartCard> {
                           swapAnimationDuration: const Duration(milliseconds: 400),
                           swapAnimationCurve: Curves.easeInOut,
                         ),
-                        _buildCenterDisplay(displayUsage, provider, theme, isLight),
+                        _buildCenterDisplay(displayUsage, context.read<ScreenTimeProvider>(), theme, isLight),
                       ],
                     );
 
@@ -1341,7 +1587,7 @@ class _UsageChartCardState extends State<_UsageChartCard> {
                               displayUsage,
                               theme,
                               isLight,
-                              blur: settings.blurAppNames,
+                              blur: data.blurAppNames,
                             ),
                           ),
                         ),
@@ -1367,8 +1613,9 @@ class _UsageChartCardState extends State<_UsageChartCard> {
                       );
                     }
 
+                    final double innerChartHeight = widget.height != null ? (widget.height! - 90) : 260.0;
                     return SizedBox(
-                      height: 200,
+                      height: innerChartHeight,
                       child: Row(
                         children: [
                           Expanded(child: pieSection),
@@ -1432,34 +1679,38 @@ class _UsageChartCardState extends State<_UsageChartCard> {
   }
 
   Widget _buildEmptyState(FluentThemeData theme, bool isLight) {
+    final content = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(
+          FluentIcons.chart,
+          size: 40,
+          color: isLight ? Colors.grey[90] : Colors.grey[100],
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'No data available',
+          style: theme.typography.body?.copyWith(
+            color: isLight ? Colors.grey[130] : Colors.grey[100],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Start tracking to see your usage',
+          style: theme.typography.caption?.copyWith(
+            color: isLight ? Colors.grey[100] : Colors.grey[120],
+          ),
+        ),
+      ],
+    );
+
+    if (widget.height != null) {
+      return Expanded(child: Center(child: content));
+    }
+
     return SizedBox(
       height: 200,
-      child: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              FluentIcons.chart,
-              size: 40,
-              color: isLight ? Colors.grey[90] : Colors.grey[100],
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'No data available',
-              style: theme.typography.body?.copyWith(
-                color: isLight ? Colors.grey[130] : Colors.grey[100],
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Start tracking to see your usage',
-              style: theme.typography.caption?.copyWith(
-                color: isLight ? Colors.grey[100] : Colors.grey[120],
-              ),
-            ),
-          ],
-        ),
-      ),
+      child: Center(child: content),
     );
   }
 
@@ -1654,4 +1905,99 @@ class _DisplayApp {
     required this.formattedTime,
     this.isOthers = false,
   });
+}
+
+
+@immutable
+class _QuickStatsData {
+  final int appCount;
+  final String topAppName;
+  final String topAppTime;
+  final String metricTitle;
+  final String metricValue;
+
+  const _QuickStatsData({
+    required this.appCount,
+    required this.topAppName,
+    required this.topAppTime,
+    required this.metricTitle,
+    required this.metricValue,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _QuickStatsData &&
+          runtimeType == other.runtimeType &&
+          appCount == other.appCount &&
+          topAppName == other.topAppName &&
+          topAppTime == other.topAppTime &&
+          metricTitle == other.metricTitle &&
+          metricValue == other.metricValue;
+
+  @override
+  int get hashCode =>
+      appCount.hashCode ^
+      topAppName.hashCode ^
+      topAppTime.hashCode ^
+      metricTitle.hashCode ^
+      metricValue.hashCode;
+}
+
+@immutable
+class _UsageChartData {
+  final List<AggregatedAppUsage> usage;
+  final String headerTitle;
+  final bool blurAppNames;
+
+  const _UsageChartData({
+    required this.usage,
+    required this.headerTitle,
+    required this.blurAppNames,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _UsageChartData &&
+          runtimeType == other.runtimeType &&
+          headerTitle == other.headerTitle &&
+          blurAppNames == other.blurAppNames &&
+          listEquals(usage, other.usage);
+
+  @override
+  int get hashCode =>
+      headerTitle.hashCode ^ blurAppNames.hashCode ^ Object.hashAll(usage);
+}
+
+@immutable
+class _TopAppsData {
+  final String headerTitle;
+  final bool isAscending;
+  final bool blurAppNames;
+  final List<AggregatedAppUsage> apps;
+
+  const _TopAppsData({
+    required this.headerTitle,
+    required this.isAscending,
+    required this.blurAppNames,
+    required this.apps,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _TopAppsData &&
+          runtimeType == other.runtimeType &&
+          headerTitle == other.headerTitle &&
+          isAscending == other.isAscending &&
+          blurAppNames == other.blurAppNames &&
+          listEquals(apps, other.apps);
+
+  @override
+  int get hashCode =>
+      headerTitle.hashCode ^
+      isAscending.hashCode ^
+      blurAppNames.hashCode ^
+      Object.hashAll(apps);
 }

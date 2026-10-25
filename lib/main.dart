@@ -15,7 +15,6 @@ import 'screens/statistics_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/blocking_screen.dart';
 import 'services/analytics_service.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 
 // Global window effect manager
@@ -74,7 +73,7 @@ class QuitIntent extends Intent {
   const QuitIntent();
 }
 
-void main() async {
+void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Initialize analytics
@@ -82,8 +81,6 @@ void main() async {
   await AnalyticsService().trackEvent('App Launch');
 
   // Disable Google Fonts HTTP fetching for privacy and offline reliability
-  GoogleFonts.config.allowRuntimeFetching = false;
-
 
   // Initialize flutter_acrylic FIRST
   await acrylic.Window.initialize();
@@ -103,6 +100,13 @@ void main() async {
   // Load saved preferences
   final prefs = await SharedPreferences.getInstance();
 
+  // Initialize settings provider
+  final settingsProvider = SettingsProvider();
+  await settingsProvider.initialize();
+
+  final isAutostart = args.contains('--autostart');
+  final shouldStartHidden = isAutostart && settingsProvider.minimizeToTray;
+
   // Configure window with window_manager
   await windowManager.setBackgroundColor(Colors.transparent);
   await windowManager.setSize(const Size(1100, 750));
@@ -111,21 +115,19 @@ void main() async {
   await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
   await windowManager.setTitle('Screen Time');
   
-  // Show window
-  await windowManager.show();
-  await windowManager.focus();
+  if (!shouldStartHidden) {
+    // Show window
+    await windowManager.show();
+    await windowManager.focus();
+  }
   
-  // Apply Mica effect after window is shown
+  // Apply Mica effect
   if (Platform.isWindows) {
     await WindowEffectManager.setEffect(
       acrylic.WindowEffect.mica,
       dark: true,
     );
   }
-
-  // Initialize settings provider
-  final settingsProvider = SettingsProvider();
-  await settingsProvider.initialize();
 
   runApp(ScreenTimeApp(prefs: prefs, settingsProvider: settingsProvider));
 }
@@ -212,29 +214,32 @@ class _MainWindowState extends State<MainWindow> with WindowListener {
   int _currentIndex = 0;
   final SystemTray _systemTray = SystemTray();
   final Menu _menu = Menu();
+  bool _isMaximized = false;
 
   @override
   void initState() {
     super.initState();
     windowManager.addListener(this);
-    _initSystemTray();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initSystemTray();
+    });
+    _checkMaximized();
+  }
+
+  Future<void> _checkMaximized() async {
+    try {
+      final max = await windowManager.isMaximized();
+      if (mounted && max != _isMaximized) {
+        setState(() => _isMaximized = max);
+      }
+    } catch (_) {}
   }
 
   Future<void> _initSystemTray() async {
-    String path;
-    if (Platform.isWindows) {
-      final exeDirectory = File(Platform.resolvedExecutable).parent.path;
-      final bundledIconPath = '$exeDirectory\\data\\flutter_assets\\assets\\app_icon.ico';
-      final projectIconPath = '${Directory.current.path}\\assets\\app_icon.ico';
-      path = File(bundledIconPath).existsSync() ? bundledIconPath : projectIconPath;
-    } else {
-      path = 'AppIcon';
-    }
+    final String path = Platform.isWindows ? 'assets/app_icon.ico' : 'AppIcon';
 
     try {
-      // We first init the systray menu
       await _systemTray.initSystemTray(
-        title: "Screen Time",
         iconPath: path,
       );
 
@@ -316,7 +321,9 @@ class _MainWindowState extends State<MainWindow> with WindowListener {
           },
           child: Focus(
             autofocus: true,
-            child: NavigationView(
+            child: Padding(
+              padding: _isMaximized ? const EdgeInsets.all(8.0) : EdgeInsets.zero,
+              child: NavigationView(
             appBar: NavigationAppBar(
               automaticallyImplyLeading: false,
               leading: Padding(
@@ -398,9 +405,25 @@ class _MainWindowState extends State<MainWindow> with WindowListener {
               ],
             ),
           ),
+          ),
         ),
       ),
     );
+  }
+
+  @override
+  void onWindowMaximize() {
+    setState(() => _isMaximized = true);
+  }
+
+  @override
+  void onWindowUnmaximize() {
+    setState(() => _isMaximized = false);
+  }
+
+  @override
+  void onWindowRestore() {
+    setState(() => _isMaximized = false);
   }
 
   @override

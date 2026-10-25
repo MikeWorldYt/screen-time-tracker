@@ -31,6 +31,11 @@ class ProcessTrackerService {
 
   bool _pauseOnLock = true;
   bool _isTracking = false;
+
+  // Cached foreground window metadata to avoid repeated kernel process inspection
+  int _lastForegroundHwnd = 0;
+  String _cachedHwndProcessName = 'unknown';
+  String? _cachedHwndProcessPath;
   DateTime? _cachedTotalDate;
   int _cachedTotalSecondsToday = 0;
   DateTime? _cachedProcessTotalsDate;
@@ -290,7 +295,10 @@ class ProcessTrackerService {
   WindowInfo? getForegroundWindowInfo() {
     try {
       final hwnd = GetForegroundWindow();
-      if (hwnd == 0) return null;
+      if (hwnd == 0) {
+        _lastForegroundHwnd = 0;
+        return null;
+      }
 
       // Get window title
       final titleLength = GetWindowTextLength(hwnd);
@@ -301,43 +309,51 @@ class ProcessTrackerService {
       final windowTitle = titleBuffer.toDartString();
       free(titleBuffer);
 
-      // Get process ID
-      final processIdPtr = calloc<DWORD>();
-      GetWindowThreadProcessId(hwnd, processIdPtr);
-      final processId = processIdPtr.value;
-      free(processIdPtr);
-
-      if (processId == 0) return null;
-
-      // Open process to get executable path
-      final hProcess = OpenProcess(
-        PROCESS_QUERY_LIMITED_INFORMATION,
-        FALSE,
-        processId,
-      );
-
-      if (hProcess == 0) return null;
-
-      String processName = 'unknown';
+      String processName;
       String? processPath;
 
-      // Get process executable path
-      final pathBuffer = wsalloc(MAX_PATH);
-      final pathSize = calloc<DWORD>();
-      pathSize.value = MAX_PATH;
+      // If foreground window has not changed, reuse cached process name and path
+      if (hwnd == _lastForegroundHwnd && _cachedHwndProcessName != 'unknown') {
+        processName = _cachedHwndProcessName;
+        processPath = _cachedHwndProcessPath;
+      } else {
+        // Window changed: inspect process via Win32 API
+        final processIdPtr = calloc<DWORD>();
+        GetWindowThreadProcessId(hwnd, processIdPtr);
+        final processId = processIdPtr.value;
+        free(processIdPtr);
 
-      if (QueryFullProcessImageName(hProcess, 0, pathBuffer, pathSize) != 0) {
-        processPath = pathBuffer.toDartString();
-        // Extract just the executable name
-        final parts = processPath.split('\\');
-        if (parts.isNotEmpty) {
-          processName = _normalizeProcessName(parts.last);
+        if (processId == 0) return null;
+
+        final hProcess = OpenProcess(
+          PROCESS_QUERY_LIMITED_INFORMATION,
+          FALSE,
+          processId,
+        );
+
+        if (hProcess == 0) return null;
+
+        processName = 'unknown';
+        final pathBuffer = wsalloc(MAX_PATH);
+        final pathSize = calloc<DWORD>();
+        pathSize.value = MAX_PATH;
+
+        if (QueryFullProcessImageName(hProcess, 0, pathBuffer, pathSize) != 0) {
+          processPath = pathBuffer.toDartString();
+          final parts = processPath.split('\\');
+          if (parts.isNotEmpty) {
+            processName = _normalizeProcessName(parts.last);
+          }
         }
-      }
 
-      free(pathBuffer);
-      free(pathSize);
-      CloseHandle(hProcess);
+        free(pathBuffer);
+        free(pathSize);
+        CloseHandle(hProcess);
+
+        _lastForegroundHwnd = hwnd;
+        _cachedHwndProcessName = processName;
+        _cachedHwndProcessPath = processPath;
+      }
 
       // Filter out system processes and empty windows
       if (_shouldIgnoreProcess(processName, windowTitle)) {

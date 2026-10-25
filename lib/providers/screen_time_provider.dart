@@ -7,6 +7,7 @@ import '../services/process_tracker_service.dart';
 import '../services/notification_service.dart';
 import '../models/app_block.dart';
 import 'settings_provider.dart';
+import 'package:intl/intl.dart';
 
 class ScreenTimeProvider extends ChangeNotifier {
   final DatabaseService _databaseService = DatabaseService.instance;
@@ -47,6 +48,44 @@ class ScreenTimeProvider extends ChangeNotifier {
   List<AggregatedAppUsage> get aggregatedUsage => _aggregatedUsage;
   List<Map<String, dynamic>> get dailyUsage => _dailyUsage;
   int get dailyUsageWindowDays => _dailyUsageWindowDays;
+  bool get isViewingSingleDay => _selectedDays == 1;
+
+  bool get isViewingToday {
+    if (!isViewingSingleDay) return false;
+    final now = DateTime.now();
+    return _selectedDate.year == now.year &&
+        _selectedDate.month == now.month &&
+        _selectedDate.day == now.day;
+  }
+
+  bool get isViewingYesterday {
+    if (!isViewingSingleDay) return false;
+    final yesterday = DateTime.now().subtract(const Duration(days: 1));
+    return _selectedDate.year == yesterday.year &&
+        _selectedDate.month == yesterday.month &&
+        _selectedDate.day == yesterday.day;
+  }
+
+  bool get canSelectNextDay {
+    if (!isViewingSingleDay) return false;
+    final now = DateTime.now();
+    final selectedStart = DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
+    final todayStart = DateTime(now.year, now.month, now.day);
+    return selectedStart.isBefore(todayStart);
+  }
+
+  String get selectedDayTitle {
+    if (!isViewingSingleDay) {
+      return 'Last $_selectedDays Days';
+    }
+    if (isViewingToday) {
+      return 'Today';
+    }
+    if (isViewingYesterday) {
+      return 'Yesterday';
+    }
+    return DateFormat('EEE, MMM d').format(_selectedDate);
+  }
 
   String get formattedTotalTime {
     final hours = _totalSecondsToday ~/ 3600;
@@ -144,7 +183,7 @@ class ScreenTimeProvider extends ChangeNotifier {
       _liveTodayTotalSeconds = totalSeconds;
 
       var selectedRangeChanged = false;
-      if (_selectedDays == 1 && _totalSecondsToday != totalSeconds) {
+      if (isViewingToday && _totalSecondsToday != totalSeconds) {
         _totalSecondsToday = totalSeconds;
         _currentPeriodTotalSeconds = totalSeconds;
         selectedRangeChanged = true;
@@ -157,7 +196,9 @@ class ScreenTimeProvider extends ChangeNotifier {
       tickCount++;
       if (tickCount >= 5) {
         tickCount = 0;
-        refreshData();
+        if (isViewingToday) {
+          refreshData();
+        }
       }
     };
 
@@ -307,31 +348,53 @@ class ScreenTimeProvider extends ChangeNotifier {
   int get trackingInterval => _processTracker.trackingInterval;
 
   Future<void> loadTodayData() async {
-    final today = DateTime.now();
-    final startDate = DateTime(today.year, today.month, today.day);
-    final endDate = startDate;
+    await loadDataForDate(DateTime.now());
+  }
 
-    await _loadUsageData(startDate, endDate);
+  Future<void> loadDataForDate(DateTime date) async {
+    _selectedDays = 1;
+    _selectedDate = DateTime(date.year, date.month, date.day);
+
+    await _loadUsageData(_selectedDate, _selectedDate, notifyListenersIfNeeded: false);
+
+    if (isViewingToday) {
+      if (_liveTodayTotalSeconds > _totalSecondsToday) {
+        _totalSecondsToday = _liveTodayTotalSeconds;
+      }
+    }
+
+    final previousDay = _selectedDate.subtract(const Duration(days: 1));
+    _previousPeriodTotalSeconds = await _databaseService.getTotalUsageForDate(previousDay);
+    _currentPeriodTotalSeconds = _totalSecondsToday;
+
+    notifyListeners();
+  }
+
+  Future<void> selectPreviousDay() async {
+    final prev = _selectedDate.subtract(const Duration(days: 1));
+    await loadDataForDate(prev);
+  }
+
+  Future<void> selectNextDay() async {
+    if (!canSelectNextDay) return;
+    final next = _selectedDate.add(const Duration(days: 1));
+    await loadDataForDate(next);
   }
 
   Future<void> loadDataForDays(int days) async {
+    if (days == 1) {
+      await loadDataForDate(DateTime.now());
+      return;
+    }
+
     _selectedDays = days;
     final today = DateTime.now();
-    final endDate = DateTime(today.year, today.month, today.day);
+    _selectedDate = DateTime(today.year, today.month, today.day);
+    final endDate = _selectedDate;
     final startDate = endDate.subtract(Duration(days: days - 1));
 
     await _loadUsageData(startDate, endDate, notifyListenersIfNeeded: false);
-
-    // Keep "Today" range in sync with live tracker ticks when available.
-    if (days == 1 && _liveTodayTotalSeconds > _totalSecondsToday) {
-      _totalSecondsToday = _liveTodayTotalSeconds;
-    }
-
     await loadPeriodComparison(days, notifyListenersIfNeeded: false);
-
-    if (days == 1 && _currentPeriodTotalSeconds < _totalSecondsToday) {
-      _currentPeriodTotalSeconds = _totalSecondsToday;
-    }
 
     notifyListeners();
   }
@@ -404,18 +467,20 @@ class ScreenTimeProvider extends ChangeNotifier {
 
   Future<void> refreshData() async {
     await Future.wait([
-      loadDataForDays(_selectedDays),
+      isViewingSingleDay
+          ? loadDataForDate(_selectedDate)
+          : loadDataForDays(_selectedDays),
       loadDailyUsage(_dailyUsageWindowDays),
     ]);
   }
 
   void setSelectedDate(DateTime date) {
-    _selectedDate = date;
-    loadDataForDays(1);
-    notifyListeners();
+    loadDataForDate(date);
   }
 
-  String _formatProcessName(String processName) {
+  String _formatProcessName(String processName) => formatProcessName(processName);
+
+  String formatProcessName(String processName) {
     // Convert process names to more readable format
     // e.g., "chrome" -> "Chrome", "Code" -> "VS Code"
     final displayNames = {

@@ -92,6 +92,12 @@ class DatabaseService {
       dbPath,
       options: OpenDatabaseOptions(
         version: _dbVersion,
+        onConfigure: (db) async {
+          await db.execute('PRAGMA journal_mode = WAL;');
+          await db.execute('PRAGMA synchronous = NORMAL;');
+          await db.execute('PRAGMA temp_store = MEMORY;');
+          await db.execute('PRAGMA cache_size = -2000;');
+        },
         onCreate: _createDB,
         onUpgrade: _onUpgrade,
       ),

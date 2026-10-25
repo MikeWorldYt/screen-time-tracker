@@ -200,12 +200,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _SettingsRow(
                       icon: FluentIcons.power_button,
                       title: 'Start with Windows',
-                      subtitle: 'Launch automatically when you sign in',
+                      subtitle: settings.isRunningInMsix
+                          ? 'Launch automatically when you sign in (Managed by Windows)'
+                          : 'Launch automatically when you sign in',
                       isLight: isLight,
-                      child: ToggleSwitch(
-                        checked: settings.startWithWindows,
-                        onChanged: (value) =>
-                            settings.setStartWithWindows(value),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (settings.isRunningInMsix) ...[
+                            HyperlinkButton(
+                              child: const Text('Windows Startup Apps', style: TextStyle(fontSize: 12)),
+                              onPressed: () => settings.openWindowsStartupSettings(),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          ToggleSwitch(
+                            checked: settings.startWithWindows,
+                            onChanged: (value) =>
+                                settings.setStartWithWindows(value),
+                          ),
+                        ],
                       ),
                     ),
                     _Divider(isLight: isLight),

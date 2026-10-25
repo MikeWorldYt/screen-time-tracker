@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'dart:io';
 import 'dart:convert';
 import '../models/app_block.dart';
@@ -62,6 +63,16 @@ class SettingsProvider with ChangeNotifier {
   bool get pauseOnLock => _pauseOnLock;
   int get dataRetentionDays => _dataRetentionDays;
   List<AppBlock> get blockRules => List.unmodifiable(_blockRules);
+  bool get isRunningInMsix =>
+      Platform.isWindows &&
+      Platform.resolvedExecutable.toLowerCase().contains('windowsapps');
+
+  Future<void> openWindowsStartupSettings() async {
+    final uri = Uri.parse('ms-settings:startupapps');
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri);
+    }
+  }
 
   Future<void> initialize() async {
     if (_isInitialized) return;
@@ -101,18 +112,32 @@ class SettingsProvider with ChangeNotifier {
 
     // Setup launch at startup
     if (Platform.isWindows) {
-      final packageInfo = await PackageInfo.fromPlatform();
-      launchAtStartup.setup(
-        appName: packageInfo.appName,
-        appPath: Platform.resolvedExecutable,
-        packageName: packageInfo.packageName,
-      );
-      
-      // Sync the actual state
-      final isEnabled = await launchAtStartup.isEnabled();
-      if (isEnabled != _startWithWindows) {
-        _startWithWindows = isEnabled;
-        await _prefs.setBool('startWithWindows', isEnabled);
+      if (isRunningInMsix) {
+        // In Microsoft Store / MSIX packaging, startup is managed natively by Windows via
+        // the StartupTask declared in the package manifest (AppxManifest).
+        // Default to enabled (true) if the user has not toggled it yet.
+        if (!_prefs.containsKey('startWithWindows')) {
+          _startWithWindows = true;
+          await _prefs.setBool('startWithWindows', true);
+        }
+      } else {
+        try {
+          final packageInfo = await PackageInfo.fromPlatform();
+          final appName = packageInfo.appName.isNotEmpty ? packageInfo.appName : 'Screen Time';
+          launchAtStartup.setup(
+            appName: appName,
+            appPath: Platform.resolvedExecutable,
+          );
+          
+          // Sync the actual state
+          final isEnabled = await launchAtStartup.isEnabled();
+          if (isEnabled != _startWithWindows) {
+            _startWithWindows = isEnabled;
+            await _prefs.setBool('startWithWindows', isEnabled);
+          }
+        } catch (e) {
+          debugPrint('Startup sync error: ');
+        }
       }
     }
 
@@ -127,11 +152,15 @@ class SettingsProvider with ChangeNotifier {
     _startWithWindows = value;
     await _prefs.setBool('startWithWindows', value);
 
-    if (Platform.isWindows) {
-      if (value) {
-        await launchAtStartup.enable();
-      } else {
-        await launchAtStartup.disable();
+    if (Platform.isWindows && !isRunningInMsix) {
+      try {
+        if (value) {
+          await launchAtStartup.enable();
+        } else {
+          await launchAtStartup.disable();
+        }
+      } catch (e) {
+        debugPrint('Startup enable/disable error: ');
       }
     }
 
