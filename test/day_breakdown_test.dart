@@ -6,7 +6,7 @@ void main() {
 
   group('ScreenTimeProvider Day Breakdown & Navigation', () {
     test('Correctly identifies single day, today, and yesterday', () {
-      final provider = ScreenTimeProvider();
+      final provider = ScreenTimeProvider(autoInitialize: false);
 
       expect(provider.isViewingSingleDay, isTrue);
       expect(provider.isViewingToday, isTrue);

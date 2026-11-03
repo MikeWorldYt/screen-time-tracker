@@ -975,13 +975,17 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
           breakColor = Colors.grey[100];
         } else {
           // Calculate Productive Time String
-          double pScore = provider.focusScore;
-          if (pScore >= 80) {
-            productiveTime = 'Excellent focus';
-          } else if (pScore >= 50) {
-            productiveTime = 'Good focus';
+          final pScore = provider.hasProductiveApps ? provider.focusScore : 0.0;
+          if (!provider.hasProductiveApps) {
+            productiveTime = 'Configure in Settings';
           } else {
-            productiveTime = 'Needs improvement';
+            if (pScore >= 80) {
+              productiveTime = 'Excellent focus (${pScore.round()}%)';
+            } else if (pScore >= 50) {
+              productiveTime = 'Good focus (${pScore.round()}%)';
+            } else {
+              productiveTime = 'Needs improvement (${pScore.round()}%)';
+            }
           }
 
           // Calculate Total Time Insight String
@@ -995,7 +999,9 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
           }
 
           // Calculate focus sessions (matching dashboard focus score rule)
-          focusSessions = '${provider.focusScore.toStringAsFixed(0)}%';
+          focusSessions = provider.hasProductiveApps
+              ? '${provider.focusScore.toStringAsFixed(0)}% (${provider.formattedProductiveTime})'
+              : 'Not configured';
 
           // Break Status Insight
           if (hours > 2 && pScore < 30) {

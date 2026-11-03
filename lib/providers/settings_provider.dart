@@ -23,6 +23,7 @@ class SettingsProvider with ChangeNotifier {
   bool _startWithWindows = false;
   bool _minimizeToTray = true;
   bool _showNotifications = true;
+  bool _enableWeeklySummary = true;
 
   // Tracking Settings
   int _idleTimeout = 5; // minutes
@@ -51,6 +52,7 @@ class SettingsProvider with ChangeNotifier {
   bool get startWithWindows => _startWithWindows;
   bool get minimizeToTray => _minimizeToTray;
   bool get showNotifications => _showNotifications;
+  bool get enableWeeklySummary => _enableWeeklySummary;
   int get idleTimeout => _idleTimeout;
   int get trackingInterval => _trackingInterval;
   List<String> get ignoredApps => List.unmodifiable(_ignoredApps);
@@ -90,7 +92,12 @@ class SettingsProvider with ChangeNotifier {
       .where((name) => name.isNotEmpty)
       .toSet()
       .toList();
-    _productiveApps = _prefs.getStringList('productiveApps') ?? [];
+    _productiveApps = (_prefs.getStringList('productiveApps') ?? [])
+        .map(_normalizeProcessName)
+        .where((name) => name.isNotEmpty)
+        .toSet()
+        .toList();
+    _enableWeeklySummary = _prefs.getBool('enableWeeklySummary') ?? true;
     _enableDailyGoal = _prefs.getBool('enableDailyGoal') ?? false;
     _dailyGoalHours = _prefs.getInt('dailyGoalHours') ?? 4;
     _enableBreakReminders = _prefs.getBool('enableBreakReminders') ?? false;
@@ -183,6 +190,14 @@ class SettingsProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setEnableWeeklySummary(bool value) async {
+    if (_enableWeeklySummary == value) return;
+
+    _enableWeeklySummary = value;
+    await _prefs.setBool('enableWeeklySummary', value);
+    notifyListeners();
+  }
+
   // Tracking Settings Setters
   Future<void> setIdleTimeout(int value) async {
     if (_idleTimeout == value) return;
@@ -232,19 +247,36 @@ class SettingsProvider with ChangeNotifier {
   }
 
   Future<void> addProductiveApp(String appName) async {
-    if (_productiveApps.contains(appName)) return;
-    
-    _productiveApps.add(appName);
+    final normalizedName = _normalizeProcessName(appName);
+    if (normalizedName.isEmpty) return;
+
+    if (_productiveApps.any((app) => _normalizeProcessName(app) == normalizedName)) {
+      return;
+    }
+
+    _productiveApps.add(normalizedName);
     await _prefs.setStringList('productiveApps', _productiveApps);
     notifyListeners();
   }
 
   Future<void> removeProductiveApp(String appName) async {
-    if (!_productiveApps.contains(appName)) return;
-    
-    _productiveApps.remove(appName);
+    final normalizedName = _normalizeProcessName(appName);
+    final before = _productiveApps.length;
+    _productiveApps.removeWhere((app) => _normalizeProcessName(app) == normalizedName);
+    if (_productiveApps.length == before) return;
+
     await _prefs.setStringList('productiveApps', _productiveApps);
     notifyListeners();
+  }
+
+  bool isAppProductive(String appName) {
+    final normalizedName = _normalizeProcessName(appName);
+    return _productiveApps.any((app) {
+      final normTarget = _normalizeProcessName(app);
+      return normalizedName == normTarget ||
+          normalizedName.contains(normTarget) ||
+          normTarget.contains(normalizedName);
+    });
   }
 
   // Goals Settings Setters
@@ -357,6 +389,7 @@ class SettingsProvider with ChangeNotifier {
     _startWithWindows = false;
     _minimizeToTray = true;
     _showNotifications = true;
+    _enableWeeklySummary = true;
     _idleTimeout = 5;
     _trackingInterval = 1;
     _ignoredApps = [];

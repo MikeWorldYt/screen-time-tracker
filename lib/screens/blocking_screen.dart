@@ -115,12 +115,15 @@ class _BlockingScreenState extends State<BlockingScreen> {
 
   void _showAddBlockDialog(BuildContext context, {AppBlock? existingRule}) async {
     final nameController = TextEditingController(text: existingRule?.processName);
-    int? limitMinutes = existingRule?.dailyLimitSeconds != null ? existingRule!.dailyLimitSeconds! ~/ 60 : null;
-    TimeOfDay? start = existingRule?.blockStartMinutes != null 
-        ? TimeOfDay(hour: existingRule!.blockStartMinutes! ~/ 60, minute: existingRule!.blockStartMinutes! % 60)
+    final existingLimit = existingRule?.dailyLimitSeconds;
+    int? limitMinutes = existingLimit != null ? existingLimit ~/ 60 : null;
+    final existingStart = existingRule?.blockStartMinutes;
+    TimeOfDay? start = existingStart != null 
+        ? TimeOfDay(hour: existingStart ~/ 60, minute: existingStart % 60)
         : null;
-    TimeOfDay? end = existingRule?.blockEndMinutes != null
-        ? TimeOfDay(hour: existingRule!.blockEndMinutes! ~/ 60, minute: existingRule!.blockEndMinutes! % 60)
+    final existingEnd = existingRule?.blockEndMinutes;
+    TimeOfDay? end = existingEnd != null
+        ? TimeOfDay(hour: existingEnd ~/ 60, minute: existingEnd % 60)
         : null;
     bool isLoadingApps = true;
     bool hasStartedLoading = false;

@@ -7,6 +7,7 @@ import '../services/process_tracker_service.dart';
 import '../services/notification_service.dart';
 import '../models/app_block.dart';
 import 'settings_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl/intl.dart';
 
 class ScreenTimeProvider extends ChangeNotifier {
@@ -101,29 +102,81 @@ class ScreenTimeProvider extends ChangeNotifier {
     }
   }
 
-  double get focusScore {
-    if (_totalSecondsToday == 0) return 100.0;
+  bool get hasProductiveApps => _productiveApps.isNotEmpty;
 
-    int productiveSeconds = 0;
+  int get totalAggregatedSeconds {
+    if (_aggregatedUsage.isEmpty) return 0;
+    return _aggregatedUsage.fold<int>(0, (sum, app) => sum + app.totalSeconds);
+  }
+
+  int get productiveSeconds {
+    if (_productiveApps.isEmpty || _aggregatedUsage.isEmpty) return 0;
+    int seconds = 0;
     for (final app in _aggregatedUsage) {
-      if (_isProductive(app.processName) || _isProductive(app.displayName)) {
-        productiveSeconds += app.totalSeconds;
+      if (isAppProductive(app.processName, app.displayName)) {
+        seconds += app.totalSeconds;
       }
     }
-
-    return (productiveSeconds / _totalSecondsToday) * 100;
+    return seconds;
   }
 
-  bool _isProductive(String name) {
-    return _productiveApps.any((app) =>
-        name.toLowerCase().contains(app.toLowerCase()));
+  String get formattedProductiveTime {
+    final s = productiveSeconds;
+    final hours = s ~/ 3600;
+    final minutes = (s % 3600) ~/ 60;
+    if (hours > 0) {
+      return '${hours}h ${minutes}m';
+    } else if (minutes > 0) {
+      return '${minutes}m';
+    } else {
+      return '${s}s';
+    }
   }
 
-  ScreenTimeProvider({SettingsProvider? initialSettings}) {
+  double get focusScore {
+    if (_productiveApps.isEmpty) return 0.0;
+    final total = totalAggregatedSeconds;
+    if (total == 0) return 0.0;
+    final score = (productiveSeconds / total) * 100;
+    return score.clamp(0.0, 100.0);
+  }
+
+  bool isAppProductive(String processName, [String? displayName]) {
+    if (_productiveApps.isEmpty) return false;
+    final normProcess = _normalizeProcessToken(processName);
+    final normDisplay = displayName != null ? displayName.trim().toLowerCase() : '';
+
+    return _productiveApps.any((app) {
+      final normTarget = _normalizeProcessToken(app);
+      if (normTarget.isEmpty) return false;
+
+      // Match normalized process name (mutual containment or exact match)
+      if (normProcess == normTarget ||
+          normProcess.contains(normTarget) ||
+          normTarget.contains(normProcess)) {
+        return true;
+      }
+
+      // Match display name
+      if (normDisplay.isNotEmpty &&
+          (normDisplay == normTarget ||
+           normDisplay.contains(normTarget) ||
+           normTarget.contains(normDisplay))) {
+        return true;
+      }
+
+      return false;
+    });
+  }
+
+
+  ScreenTimeProvider({SettingsProvider? initialSettings, bool autoInitialize = true}) {
     if (initialSettings != null) {
       applySettings(initialSettings, notifyListenersIfNeeded: false);
     }
-    _initialize();
+    if (autoInitialize) {
+      _initialize();
+    }
   }
 
   String _normalizeProcessToken(String value) {
@@ -230,6 +283,9 @@ class ScreenTimeProvider extends ChangeNotifier {
     // Auto-prune old data
     await pruneOldData();
 
+    // Check weekly summary notification
+    unawaited(checkWeeklySummaryNotification());
+
     // Auto-start tracking
     startTracking();
   }
@@ -300,6 +356,12 @@ class ScreenTimeProvider extends ChangeNotifier {
       enableBreakReminders: enableBreakReminders,
       breakReminderIntervalMinutes: breakReminderIntervalMinutes,
     );
+  }
+
+  @visibleForTesting
+  void setAggregatedUsageForTesting(List<AggregatedAppUsage> usage) {
+    _aggregatedUsage = usage;
+    notifyListeners();
   }
 
   void setProductiveApps(List<String> apps) {
@@ -513,6 +575,57 @@ class ScreenTimeProvider extends ChangeNotifier {
     // Default: capitalize first letter
     if (processName.isEmpty) return processName;
     return processName[0].toUpperCase() + processName.substring(1);
+  }
+
+
+  Future<void> checkWeeklySummaryNotification() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final enabled = prefs.getBool('enableWeeklySummary') ?? true;
+      final showNotifs = prefs.getBool('showNotifications') ?? true;
+      if (!enabled || !showNotifs) return;
+
+      final lastSent = prefs.getInt('lastWeeklySummaryNotificationTime');
+      final now = DateTime.now();
+      if (lastSent != null) {
+        final lastDate = DateTime.fromMillisecondsSinceEpoch(lastSent);
+        // Only trigger once every 7 days (at least 164 hours)
+        if (now.difference(lastDate).inHours < 164) {
+          return;
+        }
+      }
+
+      final usageList = await _databaseService.getDailyUsage(14);
+      if (usageList.length < 14) return;
+
+      int prevWeekSeconds = 0;
+      for (int i = 0; i < 7; i++) {
+        prevWeekSeconds += (usageList[i]['total_seconds'] as int?) ?? 0;
+      }
+
+      int thisWeekSeconds = 0;
+      for (int i = 7; i < 14; i++) {
+        thisWeekSeconds += (usageList[i]['total_seconds'] as int?) ?? 0;
+      }
+
+      if (thisWeekSeconds == 0 && prevWeekSeconds == 0) return;
+
+      final thisWeekDailyAvgMin = (thisWeekSeconds / 7 / 60).round();
+      final prevWeekDailyAvgMin = (prevWeekSeconds / 7 / 60).round();
+      final diffMin = (thisWeekDailyAvgMin - prevWeekDailyAvgMin).abs();
+      final isMore = thisWeekDailyAvgMin >= prevWeekDailyAvgMin;
+
+      await NotificationService().showWeeklySummary(
+        currentWeekDailyAvgMinutes: thisWeekDailyAvgMin,
+        diffDailyAvgMinutes: diffMin,
+        isMore: isMore,
+        focusScore: hasProductiveApps ? focusScore : null,
+      );
+
+      await prefs.setInt('lastWeeklySummaryNotificationTime', now.millisecondsSinceEpoch);
+    } catch (e) {
+      debugPrint('Error checking weekly summary notification: ');
+    }
   }
 
   @override

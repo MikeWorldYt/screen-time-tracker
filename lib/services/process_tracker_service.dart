@@ -27,6 +27,8 @@ class ProcessTrackerService {
   int _breakReminderIntervalMinutes = 60;
   
   int _continuousActiveSeconds = 0;
+  int _consecutiveNoHwndSeconds = 0;
+  int _consecutiveNullWindowSeconds = 0;
   bool _dailyGoalTriggered = false;
 
   bool _pauseOnLock = true;
@@ -70,6 +72,86 @@ class ProcessTrackerService {
 
   bool get isTracking => _isTracking;
   int get trackingInterval => _trackingIntervalSeconds;
+
+  @visibleForTesting
+  int get continuousActiveSeconds => _continuousActiveSeconds;
+
+  @visibleForTesting
+  set continuousActiveSeconds(int value) => _continuousActiveSeconds = value;
+
+  @visibleForTesting
+  int get consecutiveNoHwndSeconds => _consecutiveNoHwndSeconds;
+
+  @visibleForTesting
+  set consecutiveNoHwndSeconds(int value) => _consecutiveNoHwndSeconds = value;
+
+  @visibleForTesting
+  static int calculateBreakResetThresholdSeconds(int idleTimeoutMinutes) {
+    if (idleTimeoutMinutes > 0 && idleTimeoutMinutes * 60 < 120) {
+      return idleTimeoutMinutes * 60;
+    }
+    return 120; // Default: 2 minutes of sustained inactivity constitutes a break
+  }
+
+  @visibleForTesting
+  static bool shouldResetContinuousActive({
+    required int idleSeconds,
+    required int consecutiveNoHwndSeconds,
+    required bool pauseOnLock,
+    required int breakResetThresholdSeconds,
+  }) {
+    if (idleSeconds >= breakResetThresholdSeconds) {
+      return true;
+    }
+    if (pauseOnLock && consecutiveNoHwndSeconds >= breakResetThresholdSeconds) {
+      return true;
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  static bool shouldTriggerBreakReminder({
+    required bool enableBreakReminders,
+    required int breakReminderIntervalMinutes,
+    required int continuousActiveSeconds,
+  }) {
+    if (!enableBreakReminders || breakReminderIntervalMinutes <= 0) {
+      return false;
+    }
+    return continuousActiveSeconds >= breakReminderIntervalMinutes * 60;
+  }
+
+  @visibleForTesting
+  void updateContinuousActiveAndReminders({
+    required int idleSeconds,
+    required int consecutiveNoHwndSeconds,
+    int? customBreakResetThreshold,
+  }) {
+    final breakResetThreshold = customBreakResetThreshold ??
+        calculateBreakResetThresholdSeconds(_idleTimeoutMinutes);
+
+    final isBreak = shouldResetContinuousActive(
+      idleSeconds: idleSeconds,
+      consecutiveNoHwndSeconds: consecutiveNoHwndSeconds,
+      pauseOnLock: _pauseOnLock,
+      breakResetThresholdSeconds: breakResetThreshold,
+    );
+
+    if (isBreak) {
+      _continuousActiveSeconds = 0;
+    } else {
+      _continuousActiveSeconds += _trackingIntervalSeconds;
+
+      if (shouldTriggerBreakReminder(
+        enableBreakReminders: _enableBreakReminders,
+        breakReminderIntervalMinutes: _breakReminderIntervalMinutes,
+        continuousActiveSeconds: _continuousActiveSeconds,
+      )) {
+        onBreakReminderReached?.call(_breakReminderIntervalMinutes);
+        _continuousActiveSeconds = 0;
+      }
+    }
+  }
 
   @visibleForTesting
   static bool matchesRuleProcess(String processName, String ruleProcessName) {
@@ -419,8 +501,9 @@ class ProcessTrackerService {
 
       if (GetLastInputInfo(lastInputInfo) != 0) {
         final tickCount = GetTickCount();
-        final idleMilliseconds = tickCount - lastInputInfo.ref.dwTime;
+        final dwTime = lastInputInfo.ref.dwTime;
         free(lastInputInfo);
+        final idleMilliseconds = (tickCount >= dwTime) ? tickCount - dwTime : 0;
         return idleMilliseconds ~/ 1000;
       }
       free(lastInputInfo);
@@ -474,6 +557,8 @@ class ProcessTrackerService {
     _flushTimer?.cancel();
     _flushTimer = null;
     _isTickInProgress = false;
+    _consecutiveNoHwndSeconds = 0;
+    _consecutiveNullWindowSeconds = 0;
 
     // Save current session before stopping
     unawaited(_saveCurrentSession());
@@ -485,28 +570,49 @@ class ProcessTrackerService {
     final now = DateTime.now();
     await _syncDailyTotals(now);
 
-    // Check for user activity early to avoid recording blank usage
-    if (_idleTimeoutMinutes > 0) {
-      final idleSeconds = _getIdleTimeSeconds();
-      if (idleSeconds >= _idleTimeoutMinutes * 60) {
-        // User is idle. We should pause tracking for this interval.
-        // Also close out any existing session so we don't skew the last active time
-        await _saveCurrentSession();
-        _continuousActiveSeconds = 0; // Reset consecutive break timer
-        return;
-      }
+    final idleSeconds = _getIdleTimeSeconds();
+    final hwnd = GetForegroundWindow();
+
+    if (hwnd == 0) {
+      _consecutiveNoHwndSeconds += _trackingIntervalSeconds;
+    } else {
+      _consecutiveNoHwndSeconds = 0;
     }
 
-    final hwnd = GetForegroundWindow();
-    if (_pauseOnLock && hwnd == 0) {
-      // If foreground window is 0 (Desktop or Lock Screen in some states) and pauseOnLock is on
+    // Process continuous screen activity & break reminders
+    updateContinuousActiveAndReminders(
+      idleSeconds: idleSeconds,
+      consecutiveNoHwndSeconds: _consecutiveNoHwndSeconds,
+    );
+
+    // Pause tracking when user is idle for configured timeout
+    if (_idleTimeoutMinutes > 0 && idleSeconds >= _idleTimeoutMinutes * 60) {
       await _saveCurrentSession();
-      _continuousActiveSeconds = 0;
+      return;
+    }
+
+    // When pauseOnLock is enabled and no window is in foreground for >= 3 seconds,
+    // save the current session so lock screen or long desktop idle isn't logged.
+    if (_pauseOnLock && _consecutiveNoHwndSeconds >= 3) {
+      await _saveCurrentSession();
+      return;
+    }
+
+    // If hwnd is 0 momentarily (1-2s transition), avoid closing session prematurely.
+    if (hwnd == 0) {
       return;
     }
 
     final windowInfo = getForegroundWindowInfo();
-    if (windowInfo == null) return;
+    if (windowInfo == null) {
+      _consecutiveNullWindowSeconds += _trackingIntervalSeconds;
+      if (_consecutiveNullWindowSeconds >= 3) {
+        await _saveCurrentSession();
+      }
+      return;
+    }
+
+    _consecutiveNullWindowSeconds = 0;
 
     // --- Blocking Check ---
     if (await _shouldBlockProcess(windowInfo.processName)) {
@@ -540,18 +646,7 @@ class ProcessTrackerService {
           applyUsageDelta(_cachedTotalSecondsToday, _trackingIntervalSeconds);
       onTotalTimeUpdated?.call(_cachedTotalSecondsToday);
 
-      // --- Notifications Logic ---
-      _continuousActiveSeconds += _trackingIntervalSeconds;
-      
-      // 1. Break Reminders
-      if (_enableBreakReminders && _breakReminderIntervalMinutes > 0) {
-        if (_continuousActiveSeconds >= _breakReminderIntervalMinutes * 60) {
-          onBreakReminderReached?.call(_breakReminderIntervalMinutes);
-          _continuousActiveSeconds = 0; // Reset consecutive active timer
-        }
-      }
-
-      // 2. Daily Goal
+      // Daily Goal
       if (_enableDailyGoal && _dailyGoalHours > 0 && !_dailyGoalTriggered) {
         if (_cachedTotalSecondsToday >= _dailyGoalHours * 3600) {
           onDailyGoalReached?.call(_dailyGoalHours);

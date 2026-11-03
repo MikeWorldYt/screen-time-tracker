@@ -237,7 +237,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _SettingsRow(
                       icon: FluentIcons.ringer,
                       title: 'Notifications',
-                      subtitle: 'Show daily usage summary notifications',
+                      subtitle: 'Show system notifications',
                       isLight: isLight,
                       child: ToggleSwitch(
                         checked: settings.showNotifications,
@@ -245,6 +245,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             settings.setShowNotifications(value),
                       ),
                     ),
+                    if (settings.showNotifications) ...[
+                      _Divider(isLight: isLight),
+                      _SettingsRow(
+                        icon: FluentIcons.calendar_reply,
+                        title: 'Weekly productivity summary',
+                        subtitle: 'Receive a weekly notification comparing screen time and focus',
+                        isLight: isLight,
+                        child: ToggleSwitch(
+                          checked: settings.enableWeeklySummary,
+                          onChanged: (value) =>
+                              settings.setEnableWeeklySummary(value),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
 
@@ -1088,6 +1102,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'Apps in this list will contribute to your Focus Score.',
                   ),
                   const SizedBox(height: 16),
+
+                  // Quick Add from Recently Used Apps
+                  Builder(
+                    builder: (context) {
+                      final screenTimeProvider = context.read<ScreenTimeProvider>();
+                      final recentApps = screenTimeProvider.aggregatedUsage;
+                      if (recentApps.isEmpty) return const SizedBox.shrink();
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Quick Add from Recently Used Apps:',
+                            style: FluentTheme.of(context).typography.caption,
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: recentApps.take(8).map((app) {
+                              final isAdded = settings.isAppProductive(app.processName);
+                              return Button(
+                                onPressed: isAdded
+                                    ? null
+                                    : () async {
+                                        await settings.addProductiveApp(app.processName);
+                                        setDialogState(() {});
+                                      },
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      isAdded ? FluentIcons.check_mark : FluentIcons.add,
+                                      size: 11,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      app.displayName,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: isAdded ? FontWeight.bold : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 16),
+                          const Divider(),
+                          const SizedBox(height: 16),
+                        ],
+                      );
+                    },
+                  ),
 
                   // Installed Apps Dropdown
                   Text(

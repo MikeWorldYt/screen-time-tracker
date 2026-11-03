@@ -94,4 +94,34 @@ class NotificationService {
 
     await notification.show();
   }
+
+  Future<void> showWeeklySummary({
+    required int currentWeekDailyAvgMinutes,
+    required int diffDailyAvgMinutes,
+    required bool isMore,
+    double? focusScore,
+  }) async {
+    if (!_initialized) await initialize();
+
+    if (!_enabled) return;
+
+    String body;
+    if (diffDailyAvgMinutes == 0) {
+      body = "Your daily screen time stayed steady this week (avg ${currentWeekDailyAvgMinutes}m/day).";
+    } else {
+      final direction = isMore ? 'more' : 'less';
+      body = "You spent an average of $diffDailyAvgMinutes minutes $direction on your PC this week compared to last week (avg ${currentWeekDailyAvgMinutes}m/day).";
+    }
+
+    if (focusScore != null && focusScore > 0) {
+      body += " Focus score: ${focusScore.round()}%.";
+    }
+
+    final notification = LocalNotification(
+      title: 'Weekly Screen Time Summary',
+      body: body,
+    );
+
+    await notification.show();
+  }
 }

@@ -85,10 +85,9 @@ void main(List<String> args) async {
   // Initialize flutter_acrylic FIRST
   await acrylic.Window.initialize();
   
-  // Hide native window controls since we use custom ones
-  if (Platform.isWindows) {
-    await acrylic.Window.hideWindowControls();
-  }
+  // Note: We do NOT call acrylic.Window.hideWindowControls() because it strips
+  // WS_SYSMENU, which breaks Windows Alt+Tab task switching and causes window Z-order layering bugs.
+  // windowManager.setTitleBarStyle(TitleBarStyle.hidden) already handles custom titlebars cleanly via WM_NCCALCSIZE.
   
   // Initialize window manager
   await windowManager.ensureInitialized();
@@ -113,6 +112,7 @@ void main(List<String> args) async {
   await windowManager.setMinimumSize(const Size(900, 600));
   await windowManager.center();
   await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
+  await windowManager.setAlwaysOnTop(false);
   await windowManager.setTitle('Screen Time');
   
   if (!shouldStartHidden) {

@@ -668,7 +668,7 @@ class HomeScreen extends StatelessWidget {
           topAppName: topAppName,
           topAppTime: topApp?.formattedTime ?? '—',
           metricTitle: provider.isViewingSingleDay ? 'Focus Score' : 'Daily Avg',
-          metricValue: provider.isViewingSingleDay ? '${provider.focusScore.round()}%' : '${avgMinutes}m',
+          metricValue: provider.isViewingSingleDay ? (provider.hasProductiveApps ? '${provider.focusScore.round()}%' : 'Not set') : '${avgMinutes}m',
         );
       },
       builder: (context, data, child) {
@@ -934,7 +934,9 @@ class HomeScreen extends StatelessWidget {
                 icon: FluentIcons.red_eye,
                 label: 'Focus score',
                 value: provider.totalSecondsToday > 0 
-                    ? '${provider.focusScore.toStringAsFixed(0)}%'
+                    ? (provider.hasProductiveApps 
+                        ? '${provider.focusScore.toStringAsFixed(0)}% (${provider.formattedProductiveTime})'
+                        : 'Not set')
                     : '—',
                 valueColor: Colors.green,
                 isLight: isLight,
