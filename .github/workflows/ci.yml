@@ -21,6 +21,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Ensure unzip is available
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\Program Files\Git\usr\bin\unzip.exe") {
+            "C:\Program Files\Git\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } elseif (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y
+          }
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -49,6 +58,15 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Ensure unzip is available
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\Program Files\Git\usr\bin\unzip.exe") {
+            "C:\Program Files\Git\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } elseif (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y
+          }
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
