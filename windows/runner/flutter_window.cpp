@@ -14,6 +14,18 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
+  // Clear WS_DLGFRAME while retaining WS_SYSMENU and sizing styles so Windows DWM
+  // does not render duplicate native caption buttons over our custom WindowCaption
+  // when Mica extends the client frame, while preserving Alt+Tab and Z-order behavior.
+  HWND hwnd = GetHandle();
+  if (hwnd != nullptr) {
+    LONG_PTR style = ::GetWindowLongPtr(hwnd, GWL_STYLE);
+    ::SetWindowLongPtr(hwnd, GWL_STYLE, style & ~WS_DLGFRAME);
+    ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                       SWP_FRAMECHANGED);
+  }
+
   RECT frame = GetClientArea();
 
   // The size here must match the window dimensions to avoid unnecessary surface

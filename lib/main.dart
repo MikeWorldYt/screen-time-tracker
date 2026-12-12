@@ -21,10 +21,15 @@ import 'services/analytics_service.dart';
 class WindowEffectManager {
   static acrylic.WindowEffect currentEffect = acrylic.WindowEffect.mica;
   static bool isDark = true;
+  static bool _hasApplied = false;
   
   static Future<void> setEffect(acrylic.WindowEffect effect, {required bool dark}) async {
+    if (_hasApplied && currentEffect == effect && isDark == dark) {
+      return;
+    }
     currentEffect = effect;
     isDark = dark;
+    _hasApplied = true;
     
     Color effectColor;
     if (effect == acrylic.WindowEffect.solid || effect == acrylic.WindowEffect.disabled) {
@@ -86,8 +91,9 @@ void main(List<String> args) async {
   await acrylic.Window.initialize();
   
   // Note: We do NOT call acrylic.Window.hideWindowControls() because it strips
-  // WS_SYSMENU, which breaks Windows Alt+Tab task switching and causes window Z-order layering bugs.
-  // windowManager.setTitleBarStyle(TitleBarStyle.hidden) already handles custom titlebars cleanly via WM_NCCALCSIZE.
+  // WS_SYSMENU, which breaks Windows Alt+Tab task switching and causes window Z-order bugs.
+  // Native caption buttons are suppressed in FlutterWindow::OnCreate via ~WS_DLGFRAME
+  // combined with windowManager.setTitleBarStyle(TitleBarStyle.hidden), keeping WS_SYSMENU intact.
   
   // Initialize window manager
   await windowManager.ensureInitialized();
