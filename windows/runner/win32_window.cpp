@@ -214,7 +214,8 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
-      UpdateTheme(hwnd);
+      // Do not override DWMWA_USE_IMMERSIVE_DARK_MODE with OS AppsUseLightTheme here;
+      // Flutter/WindowEffectManager manages light/dark backdrop to match in-app theme settings.
       return 0;
   }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
@@ -22,34 +23,68 @@ class WindowEffectManager {
   static acrylic.WindowEffect currentEffect = acrylic.WindowEffect.mica;
   static bool isDark = true;
   static bool _hasApplied = false;
-  
-  static Future<void> setEffect(acrylic.WindowEffect effect, {required bool dark}) async {
-    if (_hasApplied && currentEffect == effect && isDark == dark) {
+
+  @visibleForTesting
+  static Future<void> Function(
+    acrylic.WindowEffect effect,
+    Color color,
+    bool dark,
+  )? effectInvokerForTesting;
+
+  @visibleForTesting
+  static void resetForTesting() {
+    currentEffect = acrylic.WindowEffect.mica;
+    isDark = true;
+    _hasApplied = false;
+    effectInvokerForTesting = null;
+  }
+
+  static acrylic.WindowEffect preferredWindowsEffect() {
+    final match =
+        RegExp(r'Build\s+(\d+)').firstMatch(Platform.operatingSystemVersion);
+    final buildNumber = match != null ? int.tryParse(match.group(1)!) : null;
+    if (buildNumber != null && buildNumber < 22000) {
+      return acrylic.WindowEffect.solid;
+    }
+    return acrylic.WindowEffect.mica;
+  }
+
+  static Future<void> setEffect(
+    acrylic.WindowEffect effect, {
+    required bool dark,
+    bool force = false,
+  }) async {
+    if (!force && _hasApplied && currentEffect == effect && isDark == dark) {
       return;
     }
     currentEffect = effect;
     isDark = dark;
     _hasApplied = true;
-    
+
     Color effectColor;
-    if (effect == acrylic.WindowEffect.solid || effect == acrylic.WindowEffect.disabled) {
+    if (effect == acrylic.WindowEffect.solid ||
+        effect == acrylic.WindowEffect.disabled) {
       effectColor = dark ? const Color(0xFF1F1F1F) : const Color(0xFFF3F3F3);
     } else if (effect == acrylic.WindowEffect.acrylic) {
       effectColor = dark ? const Color(0xCC222222) : const Color(0x22DDDDDD);
     } else {
       effectColor = Colors.transparent;
     }
-    
+
+    if (effectInvokerForTesting != null) {
+      await effectInvokerForTesting!(effect, effectColor, dark);
+      return;
+    }
+
     await acrylic.Window.setEffect(
       effect: effect,
       color: effectColor,
       dark: dark,
     );
   }
-  
-  static Future<void> updateTheme(bool dark) async {
-    isDark = dark;
-    await setEffect(currentEffect, dark: dark);
+
+  static Future<void> updateTheme(bool dark, {bool force = false}) async {
+    await setEffect(currentEffect, dark: dark, force: force);
   }
 }
 
@@ -105,6 +140,19 @@ void main(List<String> args) async {
   // Load saved preferences
   final prefs = await SharedPreferences.getInstance();
 
+  // Initialize theme provider early so initial window backdrop matches saved theme
+  final themeProvider = ThemeProvider(prefs);
+  themeProvider.onSystemThemeSynced = () {
+    if (Platform.isWindows) {
+      unawaited(
+        WindowEffectManager.updateTheme(
+          themeProvider.isDarkMode,
+          force: true,
+        ),
+      );
+    }
+  };
+
   // Initialize settings provider
   final settingsProvider = SettingsProvider();
   await settingsProvider.initialize();
@@ -127,22 +175,34 @@ void main(List<String> args) async {
     await windowManager.focus();
   }
   
-  // Apply Mica effect
+  // Apply Mica effect (or solid fallback on Windows 10) matching saved theme
   if (Platform.isWindows) {
     await WindowEffectManager.setEffect(
-      acrylic.WindowEffect.mica,
-      dark: true,
+      WindowEffectManager.preferredWindowsEffect(),
+      dark: themeProvider.isDarkMode,
     );
   }
 
-  runApp(ScreenTimeApp(prefs: prefs, settingsProvider: settingsProvider));
+  runApp(
+    ScreenTimeApp(
+      prefs: prefs,
+      settingsProvider: settingsProvider,
+      themeProvider: themeProvider,
+    ),
+  );
 }
 
 class ScreenTimeApp extends StatefulWidget {
   final SharedPreferences prefs;
   final SettingsProvider settingsProvider;
+  final ThemeProvider themeProvider;
   
-  const ScreenTimeApp({super.key, required this.prefs, required this.settingsProvider});
+  const ScreenTimeApp({
+    super.key,
+    required this.prefs,
+    required this.settingsProvider,
+    required this.themeProvider,
+  });
 
   @override
   State<ScreenTimeApp> createState() => _ScreenTimeAppState();
@@ -153,7 +213,7 @@ class _ScreenTimeAppState extends State<ScreenTimeApp> {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => ThemeProvider(widget.prefs)),
+        ChangeNotifierProvider.value(value: widget.themeProvider),
         ChangeNotifierProvider.value(value: widget.settingsProvider),
         ChangeNotifierProxyProvider<SettingsProvider, ScreenTimeProvider>(
           create: (_) =>
@@ -168,14 +228,17 @@ class _ScreenTimeAppState extends State<ScreenTimeApp> {
       ],
       child: Consumer<ThemeProvider>(
         builder: (context, themeProvider, child) {
+          final isDark = themeProvider.isDarkMode;
+
           // Update window effect when theme changes
-          WindowEffectManager.updateTheme(themeProvider.isDarkMode);
-          
-          final effectiveThemeMode = themeProvider.themeMode;
-          
-          final AccentColor accentColor = themeProvider.useSystemAccentColor
-              ? SystemTheme.accentColor.accent.toAccentColor()
-              : themeProvider.customAccentColor.toAccentColor();
+          if (Platform.isWindows) {
+            unawaited(WindowEffectManager.updateTheme(isDark));
+          }
+
+          // Pass resolved dark/light mode directly so ThemeMode.system
+          // stays synchronized even if system_theme intercepts WM_SETTINGCHANGE.
+          final effectiveThemeMode = isDark ? ThemeMode.dark : ThemeMode.light;
+          final AccentColor accentColor = themeProvider.effectiveAccentColor;
           
           return FluentApp(
             title: 'Screen Time',
