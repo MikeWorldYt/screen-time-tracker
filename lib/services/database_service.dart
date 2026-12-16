@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -88,7 +89,53 @@ class DatabaseService {
     // Ensure directory exists
     await Directory(appDir.path).create(recursive: true);
 
-    return await databaseFactoryFfi.openDatabase(
+    try {
+      final db = await _openDB(dbPath);
+      final check = await db.rawQuery('PRAGMA quick_check');
+      if (check.length == 1 && check.first.values.first == 'ok') {
+        return db;
+      }
+      debugPrint('Database integrity check failed: $check');
+      await db.close();
+    } on DatabaseException catch (e) {
+      if (!isCorruptionCode(e.getResultCode())) rethrow;
+      debugPrint('Database is corrupted: $e');
+    }
+
+    await _quarantineCorruptDB(dbPath);
+    return _openDB(dbPath);
+  }
+
+  @visibleForTesting
+  static bool isCorruptionCode(int? code) {
+    return code == 11 || code == 26; // SQLITE_CORRUPT, SQLITE_NOTADB
+  }
+
+  @visibleForTesting
+  static String corruptBackupPath(String dbPath, DateTime now) {
+    final stamp = now
+        .toIso8601String()
+        .replaceAll(RegExp(r'[-:]'), '')
+        .split('.')
+        .first
+        .replaceAll('T', '-');
+    return '$dbPath.corrupt-$stamp';
+  }
+
+  /// Keeps the damaged files for manual recovery instead of deleting them.
+  Future<void> _quarantineCorruptDB(String dbPath) async {
+    final backupPath = corruptBackupPath(dbPath, DateTime.now());
+    for (final suffix in ['', '-wal', '-shm']) {
+      final file = File('$dbPath$suffix');
+      if (await file.exists()) {
+        await file.rename('$backupPath$suffix');
+      }
+    }
+    debugPrint('Corrupted database moved to $backupPath');
+  }
+
+  Future<Database> _openDB(String dbPath) {
+    return databaseFactoryFfi.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
         version: _dbVersion,

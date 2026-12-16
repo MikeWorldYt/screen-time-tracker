@@ -314,9 +314,7 @@ class ProcessTrackerService {
       }
       _pendingWindowTitleByProcess.addAll(pendingTitles);
       _pendingAppPathByProcess.addAll(pendingPaths);
-      if (!force) {
-        debugPrint('Pending usage flush failed: $e');
-      }
+      debugPrint('Pending usage flush failed: $e');
     } finally {
       _isFlushInProgress = false;
     }
