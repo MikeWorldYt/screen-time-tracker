@@ -15,6 +15,8 @@ void main() {
     test('detects only corruption result codes', () {
       expect(DatabaseService.isCorruptionCode(11), isTrue);
       expect(DatabaseService.isCorruptionCode(26), isTrue);
+      expect(DatabaseService.isCorruptionCode(267), isTrue); // CORRUPT_VTAB
+      expect(DatabaseService.isCorruptionCode(779), isTrue); // CORRUPT_INDEX
       expect(DatabaseService.isCorruptionCode(5), isFalse);
       expect(DatabaseService.isCorruptionCode(null), isFalse);
     });

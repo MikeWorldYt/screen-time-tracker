@@ -6,7 +6,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../models/app_usage.dart';
 
 class DatabaseService {
-  static Database? _database;
+  static Future<Database>? _dbFuture;
   static final DatabaseService instance = DatabaseService._init();
   static const int _dbVersion = 2;
 
@@ -72,11 +72,11 @@ class DatabaseService {
     );
   }
 
-  Future<Database> get database async {
-    if (_database != null) return _database!;
-    _database = await _initDB();
-    return _database!;
-  }
+  // The future is cached so concurrent startup callers share a single open.
+  Future<Database> get database => _dbFuture ??= _initDB().catchError((Object e) {
+        _dbFuture = null;
+        throw e;
+      });
 
   Future<Database> _initDB() async {
     // Initialize FFI for Windows
@@ -89,26 +89,34 @@ class DatabaseService {
     // Ensure directory exists
     await Directory(appDir.path).create(recursive: true);
 
+    Database? db;
     try {
-      final db = await _openDB(dbPath);
+      db = await _openDB(dbPath);
       final check = await db.rawQuery('PRAGMA quick_check');
       if (check.length == 1 && check.first.values.first == 'ok') {
         return db;
       }
       debugPrint('Database integrity check failed: $check');
-      await db.close();
     } on DatabaseException catch (e) {
-      if (!isCorruptionCode(e.getResultCode())) rethrow;
+      if (!isCorruptionCode(e.getResultCode())) {
+        await db?.close();
+        rethrow;
+      }
       debugPrint('Database is corrupted: $e');
     }
 
+    // Windows cannot rename a file that is still open.
+    await db?.close();
     await _quarantineCorruptDB(dbPath);
     return _openDB(dbPath);
   }
 
   @visibleForTesting
   static bool isCorruptionCode(int? code) {
-    return code == 11 || code == 26; // SQLITE_CORRUPT, SQLITE_NOTADB
+    if (code == null) return false;
+    // sqflite reports extended codes; the low byte is the primary one.
+    final primary = code & 0xFF;
+    return primary == 11 || primary == 26; // SQLITE_CORRUPT, SQLITE_NOTADB
   }
 
   @visibleForTesting
@@ -125,7 +133,8 @@ class DatabaseService {
   /// Keeps the damaged files for manual recovery instead of deleting them.
   Future<void> _quarantineCorruptDB(String dbPath) async {
     final backupPath = corruptBackupPath(dbPath, DateTime.now());
-    for (final suffix in ['', '-wal', '-shm']) {
+    // Sidecars go first so an old WAL is never replayed into a fresh database.
+    for (final suffix in ['-wal', '-shm', '']) {
       final file = File('$dbPath$suffix');
       if (await file.exists()) {
         await file.rename('$backupPath$suffix');
@@ -481,7 +490,7 @@ class DatabaseService {
   Future<void> close() async {
     final db = await database;
     await db.close();
-    _database = null;
+    _dbFuture = null;
   }
 
   /// Get usage for a specific process on a specific date
