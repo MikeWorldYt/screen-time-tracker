@@ -83,11 +83,17 @@ class DatabaseService {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
 
-    final appDir = await getApplicationSupportDirectory();
-    final dbPath = join(appDir.path, 'screen_time.db');
+    final override = databasePathOverride;
+    final String dbPath;
+    if (override != null) {
+      dbPath = override;
+    } else {
+      final appDir = await getApplicationSupportDirectory();
+      dbPath = join(appDir.path, 'screen_time.db');
+    }
 
     // Ensure directory exists
-    await Directory(appDir.path).create(recursive: true);
+    await Directory(dirname(dbPath)).create(recursive: true);
 
     Database? db;
     try {
@@ -111,9 +117,14 @@ class DatabaseService {
     return _openDB(dbPath);
   }
 
+  /// Points the service at a throwaway file so tests never touch the real one.
+  @visibleForTesting
+  static String? databasePathOverride;
+
   @visibleForTesting
   static void resetForTesting() {
     _dbFuture = null;
+    databasePathOverride = null;
   }
 
   @visibleForTesting
