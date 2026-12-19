@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:screen_time_tracker/models/app_usage.dart';
 import 'package:screen_time_tracker/services/database_service.dart';
@@ -87,13 +86,8 @@ void main() {
   setUp(() {
     tempRoot = Directory.systemTemp.createTempSync('stt_db');
     dbPath = '${tempRoot.path}/screen_time.db';
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-      const MethodChannel('plugins.flutter.io/path_provider'),
-      (call) async =>
-          call.method.startsWith('getApplicationSupport') ? tempRoot.path : null,
-    );
     DatabaseService.resetForTesting();
+    DatabaseService.databasePathOverride = dbPath;
   });
 
   tearDown(() {
@@ -217,6 +211,7 @@ void main() {
 
       // Simulate the following app launch.
       DatabaseService.resetForTesting();
+      DatabaseService.databasePathOverride = dbPath;
       final db = await DatabaseService.instance.database;
 
       expect(await db.query('app_usage'), hasLength(1));
