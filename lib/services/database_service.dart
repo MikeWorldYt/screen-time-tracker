@@ -112,6 +112,11 @@ class DatabaseService {
   }
 
   @visibleForTesting
+  static void resetForTesting() {
+    _dbFuture = null;
+  }
+
+  @visibleForTesting
   static bool isCorruptionCode(int? code) {
     if (code == null) return false;
     // sqflite reports extended codes; the low byte is the primary one.
@@ -133,14 +138,37 @@ class DatabaseService {
   /// Keeps the damaged files for manual recovery instead of deleting them.
   Future<void> _quarantineCorruptDB(String dbPath) async {
     final backupPath = corruptBackupPath(dbPath, DateTime.now());
-    // Sidecars go first so an old WAL is never replayed into a fresh database.
-    for (final suffix in ['-wal', '-shm', '']) {
+    // Sidecars go first so an old WAL or hot journal is never replayed into a
+    // fresh database.
+    for (final suffix in ['-wal', '-shm', '-journal', '']) {
       final file = File('$dbPath$suffix');
       if (await file.exists()) {
-        await file.rename('$backupPath$suffix');
+        await _moveAside(file, File('$backupPath$suffix'));
       }
     }
     debugPrint('Corrupted database moved to $backupPath');
+  }
+
+  /// Windows refuses to rename a file another process still holds open (a
+  /// second copy of the app, antivirus). Give it a moment, then fail with
+  /// something a user can act on instead of a bare file-system error.
+  Future<void> _moveAside(File source, File target) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await source.rename(target.path);
+        return;
+      } on FileSystemException catch (e) {
+        if (attempt >= 2) {
+          throw FileSystemException(
+            'The database is damaged and ${source.path} could not be moved '
+            'aside. Close any other copy of Screen Time and try again.',
+            source.path,
+            e.osError,
+          );
+        }
+        await Future.delayed(const Duration(milliseconds: 100));
+      }
+    }
   }
 
   Future<Database> _openDB(String dbPath) {
