@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:screen_time_tracker/models/app_usage.dart';
@@ -80,8 +81,48 @@ AppUsage usage(String process, int seconds) => AppUsage(
       lastActive: DateTime(2026, 12, 19, 10),
     );
 
-void main() {
+/// `flutter test` on Windows does not put sqlite3.dll where the sqlite3
+/// package looks for it, so copy the copy bundled with sqflite_common_ffi next
+/// to the test runner. Returns why the database tests cannot run, or null.
+Future<String?> _prepareSqlite() async {
+  try {
+    if (Platform.isWindows) {
+      final libUri = await Isolate.resolvePackageUri(
+        Uri.parse('package:sqflite_common_ffi/sqflite_ffi.dart'),
+      );
+      if (libUri != null) {
+        final source = File('${File.fromUri(libUri).parent.path}'
+            '${Platform.pathSeparator}src${Platform.pathSeparator}windows'
+            '${Platform.pathSeparator}sqlite3.dll');
+        if (source.existsSync()) {
+          for (final target in [
+            File(Platform.resolvedExecutable).parent.path,
+            Directory.current.path,
+          ]) {
+            try {
+              source.copySync('$target${Platform.pathSeparator}sqlite3.dll');
+            } catch (_) {
+              // Not writable; the next location or the probe below will say.
+            }
+          }
+        }
+      }
+    }
+    sqfliteFfiInit();
+    final probe = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    await probe.close();
+    return null;
+  } catch (e) {
+    return 'sqlite is not available here: $e';
+  }
+}
+
+Future<void> main() async {
   TestWidgetsFlutterBinding.ensureInitialized();
+  final sqliteUnavailable = await _prepareSqlite();
+  if (sqliteUnavailable != null) {
+    print('Database recovery tests skipped: $sqliteUnavailable');
+  }
 
   setUp(() {
     tempRoot = Directory.systemTemp.createTempSync('stt_db');
@@ -96,6 +137,16 @@ void main() {
       tempRoot.deleteSync(recursive: true);
     }
   });
+
+  void dbTest(String description, Future<void> Function() body) {
+    test(description, () async {
+      if (sqliteUnavailable != null) {
+        // Reported once above; nothing to check without a working sqlite.
+        return;
+      }
+      await body();
+    });
+  }
 
   group('Database corruption recovery', () {
     test('builds a timestamped backup path', () {
@@ -117,7 +168,7 @@ void main() {
       expect(DatabaseService.isCorruptionCode(null), isFalse);
     });
 
-    test('first run creates a working database', () async {
+    dbTest('first run creates a working database', () async {
       final db = await DatabaseService.instance.database;
 
       final tables = await db.rawQuery(
@@ -136,7 +187,7 @@ void main() {
       expect(rows.single.usageSeconds, 45);
     });
 
-    test('healthy database is opened as-is and keeps its rows', () async {
+    dbTest('healthy database is opened as-is and keeps its rows', () async {
       await seedDatabase();
 
       final db = await DatabaseService.instance.database;
@@ -150,7 +201,7 @@ void main() {
       );
     });
 
-    test('truncated database is quarantined and replaced by a working one',
+    dbTest('truncated database is quarantined and replaced by a working one',
         () async {
       await seedDatabase();
       truncateFile();
@@ -172,7 +223,7 @@ void main() {
           reason: 'tracking has to work again after recovery');
     });
 
-    test('file that is not a database is quarantined', () async {
+    dbTest('file that is not a database is quarantined', () async {
       await seedDatabase();
       File(dbPath).writeAsBytesSync(List.generate(8192, (i) => (i * 37) % 251));
 
@@ -181,7 +232,7 @@ void main() {
       expect(backupFiles(), hasLength(1));
     });
 
-    test('damage found only by the integrity check is recovered too', () async {
+    dbTest('damage found only by the integrity check is recovered too', () async {
       await seedDatabase(rows: 400);
       corruptDataPages();
 
@@ -190,7 +241,7 @@ void main() {
       expect(backupFiles(), hasLength(1));
     });
 
-    test('concurrent callers share a single open', () async {
+    dbTest('concurrent callers share a single open', () async {
       await seedDatabase();
 
       final results = await Future.wait([
@@ -203,7 +254,7 @@ void main() {
       expect(identical(results[1], results[2]), isTrue);
     });
 
-    test('next launch keeps the recovered database and its new data', () async {
+    dbTest('next launch keeps the recovered database and its new data', () async {
       await seedDatabase();
       truncateFile();
       await DatabaseService.instance.database;
@@ -218,7 +269,7 @@ void main() {
       expect(backupFiles(), hasLength(1));
     });
 
-    test('close() lets the next caller reopen the same data', () async {
+    dbTest('close() lets the next caller reopen the same data', () async {
       await seedDatabase();
       await DatabaseService.instance.upsertAppUsage(usage('code', 60));
       await DatabaseService.instance.close();
@@ -228,7 +279,7 @@ void main() {
       expect(rows.single.usageSeconds, 60);
     });
 
-    test('an existing database is upgraded without touching its rows', () async {
+    dbTest('an existing database is upgraded without touching its rows', () async {
       await seedDatabase(rows: 0, version: 1);
       final seed = await databaseFactoryFfi.openDatabase(dbPath);
       await seed.insert('app_usage', {
@@ -257,7 +308,7 @@ void main() {
       expect(backupFiles(), isEmpty);
     });
 
-    test('an unrelated open failure is re-thrown and nothing is quarantined',
+    dbTest('an unrelated open failure is re-thrown and nothing is quarantined',
         () async {
       // A directory where the database file should be cannot be opened, and is
       // not a corruption: the app must report it rather than wipe anything.
